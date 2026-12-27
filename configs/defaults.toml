@@ -1,0 +1,8 @@
+# Non-private proposed defaults. Hardware calibration is never inferred from these.
+default_mode = "simulation"
+host = "127.0.0.1"
+port = 8000
+working_width = 640
+camera_rotation_degrees = 0
+race_duration_seconds = 60.0
+physical_motion_enabled = false

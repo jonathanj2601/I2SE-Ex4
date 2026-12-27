@@ -1,0 +1,6 @@
+# Approved direct runtime dependencies. The resolved lock includes transitives.
+numpy==2.5.5
+opencv-python-headless==5.1.0.95
+av==19.1.0
+fastapi==0.169.0
+uvicorn==0.58.0

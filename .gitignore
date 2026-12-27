@@ -1,0 +1,61 @@
+# Private reference material: never publish any part of this directory.
+/reference/
+/local/
+/recordings/
+/reports/
+/wheelhouse/
+/dependency-cache/
+
+# Python environments, caches, packaging and test output.
+/.venv/
+/venv/
+/env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+junit*.xml
+build/
+dist/
+*.egg-info/
+
+# Credentials and private configuration.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+credentials*.json
+secrets*.json
+private*.toml
+private*.json
+
+# Generated media, logs and temporary files.
+*.mp4
+*.mkv
+*.avi
+*.mov
+*.log
+*.tmp
+*.temp
+*.bak
+*.part
+*.partial
+*.lock.tmp
+
+# Editor and operating-system state.
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+Desktop.ini
+~$*

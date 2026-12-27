@@ -1,0 +1,25 @@
+[project]
+name = "amazing-race-rc"
+version = "0.1.0"
+description = "Offline FPV autonomous RC racing, simulation and evidence recording"
+readme = "README.md"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+  "numpy==2.5.5",
+  "opencv-python-headless==5.1.0.95",
+  "av==19.1.0",
+  "fastapi==0.169.0",
+  "uvicorn==0.58.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest==9.2.0", "httpx==0.29.0"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-ra"
+markers = [
+  "hardware: explicit opt-in tests requiring a physical vehicle (never automatic)",
+  "reference: private reference media tests, excluded from public fixtures",
+]
