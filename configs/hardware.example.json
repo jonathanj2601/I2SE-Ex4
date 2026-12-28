@@ -1,5 +1,10 @@
 {
   "camera_verified": false,
+  "orientation_verified": false,
+  "control_mode": "image",
+  "image_steering_gain": 1.8,
+  "race_throttle_limit": 0.35,
+  "rotation": 0,
   "neutral_verified": false,
   "steering_verified": false,
   "throttle_verified": false,

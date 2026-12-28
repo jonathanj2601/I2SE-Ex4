@@ -10,7 +10,7 @@ from .protocol import build_packet
 
 
 REQUIRED_VERIFICATIONS=('camera_verified','neutral_verified','steering_verified',
-    'throttle_verified','emergency_stop_verified','watchdog_verified','calibration_verified')
+    'throttle_verified','emergency_stop_verified','watchdog_verified','orientation_verified')
 
 
 @dataclass(frozen=True)
@@ -22,6 +22,8 @@ class ActuatorCalibration:
     throttle_forward: int=192
     steering_limit: float=.5
     throttle_limit: float=.15
+    steering_deadband: int=0
+    throttle_deadband: int=0
 
     def __post_init__(self):
         for key in ('steering_left','steering_center','steering_right','throttle_neutral','throttle_forward'):
@@ -31,12 +33,20 @@ class ActuatorCalibration:
             raise ValueError('Steering center must lie between verified limits')
         if self.throttle_neutral==self.throttle_forward or not 0<self.throttle_limit<=1 or not 0<self.steering_limit<=1:
             raise ValueError('Invalid calibrated forward/steering limits')
+        if (type(self.steering_deadband) is not int or not 0<=self.steering_deadband<min(
+                abs(self.steering_left-self.steering_center),abs(self.steering_right-self.steering_center)) or
+                type(self.throttle_deadband) is not int or not 0<=self.throttle_deadband<abs(self.throttle_forward-self.throttle_neutral)):
+            raise ValueError('Deadbands must fit inside the verified actuator range')
 
     def encode(self,command):
         steering=command.steering*self.steering_limit
         end=self.steering_left if steering<0 else self.steering_right
-        wheel=round(self.steering_center+abs(steering)*(end-self.steering_center))
-        gas=round(self.throttle_neutral+command.throttle*self.throttle_limit*(self.throttle_forward-self.throttle_neutral))
+        sign=1 if end>self.steering_center else -1
+        amount=(self.steering_deadband+abs(steering)*(abs(end-self.steering_center)-self.steering_deadband)) if steering else 0
+        wheel=round(self.steering_center+sign*amount)
+        sign=1 if self.throttle_forward>self.throttle_neutral else -1
+        amount=(self.throttle_deadband+command.throttle*self.throttle_limit*(abs(self.throttle_forward-self.throttle_neutral)-self.throttle_deadband)) if command.throttle else 0
+        gas=round(self.throttle_neutral+sign*amount)
         return build_packet(wheel,gas)
 
 
@@ -46,6 +56,10 @@ def load_verified_profile(path):
     if missing: raise PermissionError('Physical operation is locked; unverified: '+', '.join(missing))
     if not profile.get('verification_evidence'):
         raise PermissionError('Document actual verification evidence before physical operation')
+    if profile.get('control_mode','image') not in {'image','metric'}:
+        raise ValueError('Choose image or metric control mode')
+    if profile.get('control_mode','image')=='metric' and profile.get('calibration_verified') is not True:
+        raise PermissionError('Metric control requires verified lens, ground and dynamics calibration')
     calibration=ActuatorCalibration(**profile['actuator_calibration'])
     endpoint=profile.get('control_endpoint',{})
     address=ipaddress.ip_address(endpoint['host']);port=endpoint['port']

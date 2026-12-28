@@ -52,3 +52,5 @@ Before physical motion, measure steering direction/gain/deadband, effective gyro
 response and stopping with secured wheels and the underside switch within reach.
 Loss of WiFi prevents software from delivering neutral: a firmware watchdog or
 independent cutoff must be demonstrated before floor driving. No automatic resume.
+
+Image-space operation requires verified camera orientation, neutral, steering/throttle, emergency stop and link-loss behavior. Full optical/ground/dynamics calibration is an additional metric-mode gate, not a prerequisite for the approved image-space baseline. Bounded secured-wheel probes are separate from autonomous floor driving, require explicit manual execution and never mark physical results verified automatically.
