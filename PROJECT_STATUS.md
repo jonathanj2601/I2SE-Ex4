@@ -69,8 +69,9 @@ lap results are not physical evidence. No assistant motor commands were issued.
 ## Git and privacy
 
 Routine staging/commits/normal pushes are owner-authorized, subject to platform
-permission prompts. Previous finishing Git operation was rejected and left a staged
-dashboard milestone plus unstaged work; preserve it and finish focused milestones.
-Actual commit/push outcome is reported at handoff and available in git log/status.
+permission prompts. Previously interrupted milestones were completed as separate
+commits. All eight pending implementation milestones through camera fix d6babb2
+were pushed normally to origin/main; matching local/remote heads and a clean working
+tree were verified. This documentation update records that completed handoff.
 Reference, images, recordings, profiles, credentials, wheels and reports remain
 private/ignored. No force pushes, destructive Git changes or system security changes.
