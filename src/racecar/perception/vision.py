@@ -81,6 +81,24 @@ class RoadPerception:
                 for x,y in center if lo<=y<=hi]
         return len(within)>=3 and sum(.12<v<.88 for v in within)>=.8*len(within)
 
+    @staticmethod
+    def _lane_position(point,left,right):
+        """Position across the locally observed lane: 0 left edge, 1 right edge.
+
+        The width comes from this frame's own boundaries at the point's row, so a
+        hand-drawn lane may widen or narrow. None means it was not observable.
+        """
+        if len(left)<3 or len(right)<3: return None
+        x,y=point;edges=[]
+        for side in (left,right):
+            near=np.array(sorted(side,key=lambda p:p[1])[-4:])
+            # Interpolate in view; extrapolate the nearest tangent when the edge
+            # has already left the side of the image above this row.
+            edges.append(float(np.interp(y,near[:,1],near[:,0]) if near[0,1]<=y<=near[-1,1]
+                               else np.polyval(np.polyfit(near[:,1],near[:,0],1),y)))
+        width=edges[1]-edges[0]
+        return (x-edges[0])/width if width>.10 else None
+
     def _infer_between_boundaries(self,contrast,prior,y0):
         h,w=contrast.shape
         if prior is None or not prior.center: return [],[],[]
@@ -212,8 +230,7 @@ class RoadPerception:
                                  np.median([component_contrast[p[3]] for p in points])<30):
             score *= .25
             failures.append('weak-marking-contrast')
-        if (len(points)<3 or span<.14 or points[0][1]<.70*h
-                or abs(points[0][0]/w-.5)>.23 or points[0][2]<1.0):
+        if len(points)<3 or span<.14 or points[0][1]<.70*h or points[0][2]<1.0:
             score *= .25
             failures.append('weak-dashed-chain')
         left, right = [], []
@@ -238,6 +255,13 @@ class RoadPerception:
             lx, rx = xs[xs<xx-clearance], xs[xs>xx+clearance]
             if len(lx): left.append((float(lx[-1])/w,float(yy)/h))
             if len(rx): right.append((float(rx[0])/w,float(yy)/h))
+        # The nearest dash must lie in the middle of the lane, wherever the lane
+        # is in the image: a car right of center or a curve moves both together.
+        # Only without two boundaries is the image center the available proxy.
+        position=self._lane_position((points[0][0]/w,points[0][1]/h),left,right)
+        if (abs(points[0][0]/w-.5)>.23 if position is None else not .20<position<.80):
+            score *= .25
+            failures.append('dash-outside-lane')
         # A chain of floor texture is not sufficient evidence of a road. Require
         # corroborating boundaries on both sides before this baseline reports it.
         enough_quality = np.median([p[2] for p in points]) >= 1.1
