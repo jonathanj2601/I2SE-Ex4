@@ -1,0 +1,33 @@
+{
+  "camera_verified": false,
+  "neutral_verified": false,
+  "steering_verified": false,
+  "throttle_verified": false,
+  "emergency_stop_verified": false,
+  "watchdog_verified": false,
+  "calibration_verified": false,
+  "verification_evidence": {},
+  "control_endpoint": {"host": null, "port": 23458},
+  "lens_calibration": "local/calibration/lens.json",
+  "ground_calibration": "local/calibration/ground.json",
+  "actuator_calibration": {
+    "steering_left": 64,
+    "steering_center": 128,
+    "steering_right": 192,
+    "throttle_neutral": 128,
+    "throttle_forward": 192,
+    "steering_limit": 0.5,
+    "throttle_limit": 0.15
+  },
+  "controller_calibration": {
+    "max_speed_mps": null,
+    "braking_mps2": null,
+    "lateral_accel_mps2": null,
+    "wheelbase_m": null,
+    "max_steering_rad": null,
+    "response_tau_s": null,
+    "transport_latency_s": null,
+    "max_throttle": null
+  },
+  "notes": "Template only. Byte values are unverified starter-derived claims. Copy privately under local/, replace with supervised measured values, and record actual evidence. Never mark tests as verified before performing them."
+}
