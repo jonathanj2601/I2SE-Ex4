@@ -44,6 +44,7 @@ class DecodedFrame:
     stamp: FrameStamp
     decode_wait_ms: float
     conversion_ms: float
+    duration_s: float | None = None
 
 
 class VideoReader:
@@ -51,7 +52,7 @@ class VideoReader:
 
     def __init__(self, source: str, *, allow_network: bool = False,
                  open_timeout: float = 5.0, read_timeout: float = 2.0,
-                 transport: str = "tcp"):
+                 transport: str = "tcp", packet_sink=None):
         self.source, self.is_network = validate_source(source, allow_network)
         if open_timeout <= 0 or read_timeout <= 0:
             raise ValueError("Timeouts must be positive")
@@ -62,6 +63,7 @@ class VideoReader:
         self.container = None
         self.stream = None
         self.info: dict = {}
+        self.packet_sink = packet_sink
 
     def __enter__(self):
         options = {"rtsp_transport": self.transport} if self.is_network else {}
@@ -91,7 +93,12 @@ class VideoReader:
     def __iter__(self):
         if self.container is None:
             raise RuntimeError("Use VideoReader as a context manager")
-        decoder = iter(self.container.decode(self.stream))
+        def decode_packets():
+            for packet in self.container.demux(self.stream):
+                if self.packet_sink is not None and packet.size:
+                    self.packet_sink(packet)
+                yield from packet.decode()
+        decoder = iter(decode_packets())
         frame_id = 0
         while True:
             started = time.monotonic_ns()
@@ -104,7 +111,8 @@ class VideoReader:
             converted = time.monotonic_ns()
             pts = float(frame.pts * frame.time_base) if frame.pts is not None else None
             yield DecodedFrame(image, FrameStamp(frame_id, pts, received),
-                               (received - started) / 1e6, (converted - received) / 1e6)
+                               (received - started) / 1e6, (converted - received) / 1e6,
+                               float(frame.duration*frame.time_base) if frame.duration else None)
             frame_id += 1
 
     def __exit__(self, *_):
