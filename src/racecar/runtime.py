@@ -119,7 +119,8 @@ class RuntimeService:
         with self.frame_condition: self.images.clear()
         self.record_requested=request.get('record',True)
         self._update(stage='starting',mode=request['mode'],frames=0,error=None,laps=0,
-                     off_track_events=0,elapsed_s=0,recording=False,safety_state='disarmed')
+                     off_track_events=0,elapsed_s=0,recording=False,safety_state='disarmed',
+                     transmitted_throttle_byte=None,transmitted_wheel_byte=None,controller_max_throttle=None)
         self.worker=threading.Thread(target=self._run_camera if mode in {'camera-preview','physical-race'} else self._run,
                                      args=(request,),daemon=True)
         self.worker.start()
@@ -157,6 +158,9 @@ class RuntimeService:
         try:
             physical=request['mode']=='physical-race'
             actuator_factory=None;undistorter=None
+            # A camera-only preview uses the same explicit perception setting
+            # as driving; reading it grants no motor authorization.
+            profile=json.loads(Path(self.physical_profile).read_text(encoding='utf-8-sig')) if self.physical_profile else {}
             controller=PredictiveController()
             if physical:
                 from .hardware.process import ActuatorProcess
@@ -185,6 +189,7 @@ class RuntimeService:
                     operator_present=self.operator_present,arm_ack=request['arm_ack'],
                     race_duration_s=min(60,request.get('duration',60)))
             self.supervisor=None
+            self._update(controller_max_throttle=controller.config.max_throttle)
             # Keep TCP/single-thread decode identical to the working standalone
             # diagnostic. Allow RTSP setup/jitter more time without relaxing the
             # independent 200 ms armed-frame/actuator freshness deadlines.
@@ -192,10 +197,12 @@ class RuntimeService:
                                open_timeout=10.0,read_timeout=5.0)
             self.camera_run=CameraRun(reader,controller,self.root/'recordings',actuator_factory=actuator_factory,
                 undistorter=undistorter,on_status=self._update,on_images=self._preview,on_sync=self._sync,
-                rotation=profile.get('rotation',0) if physical else 0)
+                rotation=profile.get('rotation',0) if physical else 0,
+                perception_horizon=profile.get('perception_horizon',.50))
             self.camera_run.run(self.stop_event,duration=min(60,request.get('duration',60)) if physical else request.get('duration',60),
                 countdown=request.get('countdown',3),record_requested=lambda:self.record_requested,arm_confirmed=physical)
-            self._update(stage='finished',safety_state='stopped')
+            self._update(stage='finished',safety_state='stopped',speed=0,wheel=50,
+                         transmitted_throttle_byte=None,transmitted_wheel_byte=None)
         except Exception as exc:
             if request['mode']=='physical-race': self.physical_fault_latched=True
             self._update(stage='fault',safety_state='fault',fault_latched=self.physical_fault_latched,

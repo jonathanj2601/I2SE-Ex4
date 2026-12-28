@@ -163,3 +163,23 @@ def test_integrated_live_preview_with_untimed_first_frame_and_delayed_decode(tmp
         assert client.get('/api/frame/overlay').status_code==200
         assert client.get('/api/history').json()==[]
     assert calls==[('rtsp://192.0.2.1/live',{'allow_network':True,'open_timeout':10.,'read_timeout':5.})]
+
+
+def test_camera_only_preview_uses_explicit_roi_without_motor_permission(tmp_path,monkeypatch):
+    import json
+    import racecar.runtime as runtime_module
+    from test_camera_run import LiveCameraFixture
+    profile=tmp_path/'profile.json'
+    profile.write_text(json.dumps({'perception_horizon':.62}))
+    monkeypatch.setattr(runtime_module,'VideoReader',lambda *a,**k:LiveCameraFixture())
+    with TestClient(create_app(tmp_path,camera_source='rtsp://192.0.2.1/live',allow_network=True,
+                               physical_profile=profile)) as client:
+        assert client.post('/api/start',json={'mode':'camera-preview','duration':.7,'countdown':0,'record':False}).status_code==200
+        deadline=time.monotonic()+5
+        while time.monotonic()<deadline:
+            state=client.get('/api/status').json()
+            if state['stage'] in {'finished','fault'}: break
+            time.sleep(.025)
+        assert state['stage']=='finished',state
+        assert state['perception_horizon']==.62 and state['perception_width']==640
+        assert not state['motion_enabled'] and state['speed']==0

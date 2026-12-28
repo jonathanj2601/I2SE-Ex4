@@ -133,3 +133,18 @@ def test_illumination_changes_preserve_geometric_center(style,gain):
     result=acquire(RoadPerception(),image)
     assert result.state=='measured'
     assert all(abs(x-.5)<.04 for x,y in result.center)
+
+
+@pytest.mark.parametrize('style',['white','pink','dark'])
+def test_near_square_dashes_have_uninformative_axes_not_wrong_orientation(style):
+    image=road(style)
+    background,ink={'white':((235,235,235),(15,15,15)),
+                    'pink':((170,140,240),(12,12,12)),
+                    'dark':((25,25,25),(235,235,235))}[style]
+    for y in (300,340):
+        cv2.rectangle(image,(310,y-4),(330,y+16),background,-1)
+        cv2.rectangle(image,(313,y),(327,y+14),ink,-1)
+    assert acquire(RoadPerception(),image).state=='measured'
+    # An uninformative PCA is accepted only with the established geometric gates.
+    image[:,:280]=background
+    assert acquire(RoadPerception(),image).state=='unknown'

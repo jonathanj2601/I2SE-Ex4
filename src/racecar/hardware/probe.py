@@ -5,6 +5,9 @@ import multiprocessing as mp
 from pathlib import Path
 import time
 import ipaddress
+import os
+import subprocess
+import threading
 
 from .protocol import build_packet
 from .transport import UdpTransport
@@ -26,8 +29,28 @@ class ProbePlan:
             raise ValueError('Probe duration/gap exceeds supervised bench limits')
 
 
-def _probe_worker(plan,endpoint,journal,report,stop):
-    transport=None;events=[];error=None
+def _disconnect_wifi():
+    """Operator-opted-in disconnect only; no adapter/security configuration changes."""
+    if os.name!='nt': raise RuntimeError('WiFi link-loss check requires Windows')
+    completed=subprocess.run(['netsh','wlan','disconnect'],capture_output=True,timeout=.7,
+                             creationflags=subprocess.CREATE_NO_WINDOW)
+    if completed.returncode: raise RuntimeError('netsh did not confirm WiFi disconnection')
+
+
+def _probe_worker(plan,endpoint,journal,report,stop,stop_after_s=None,disconnect_wifi=False):
+    transport=None;events=[];error=None;timer=None;wifi_thread=None;wifi_result={}
+    def request_stop():
+        events.append({'phase':'operator-stop-request','time_ns':time.monotonic_ns()})
+        if not journal: print('STOP אוטומטי — בקשת עצירה דרך אירוע החירום; צפה בגלגלים.',flush=True)
+        stop.set()
+    def lose_link():
+        events.append({'phase':'wifi-disconnect-request','time_ns':time.monotonic_ns()})
+        try:
+            _disconnect_wifi()
+            wifi_result.update(command_succeeded=True,completed_ns=time.monotonic_ns())
+            print('WiFi נותק — צפה בעצירה. אין חיבור מחדש אוטומטי.',flush=True)
+        except Exception as exc:
+            wifi_result.update(command_succeeded=False,error=str(exc),completed_ns=time.monotonic_ns())
     try:
         if journal:
             class JournalTransport:
@@ -51,11 +74,21 @@ def _probe_worker(plan,endpoint,journal,report,stop):
                 if parent and not parent.is_alive(): stop.set();break
                 if packet is not None and time.monotonic()>=next_send:
                     transport.send(packet);next_send=time.monotonic()+.05
+                    if phase=='bounded-pulse' and timer is None:
+                        if stop_after_s is not None:
+                            timer=threading.Timer(stop_after_s,request_stop);timer.start()
+                        elif disconnect_wifi:
+                            # Give the first confirmed bounded packet a chance to
+                            # produce visible wheel motion before requesting loss.
+                            wifi_thread=threading.Timer(.10,lose_link)
+                            timer=wifi_thread;wifi_thread.start()
                 stop.wait(.005)
             if stop.is_set(): break
     except Exception as exc: error=f'{type(exc).__name__}: {exc}'
     finally:
+        if timer: timer.cancel()
         events.append({'phase':'best-effort-neutral','time_ns':time.monotonic_ns()})
+        fallback_ns=events[-1]['time_ns']
         if not journal: print('חזרה ל־neutral; אם הגלגלים ממשיכים, כבה במתג.',flush=True)
         if transport:
             for _ in range(5):
@@ -63,12 +96,22 @@ def _probe_worker(plan,endpoint,journal,report,stop):
                 except Exception as exc: error=error or str(exc);break
                 time.sleep(.025)
             transport.close()
+        if wifi_thread: wifi_thread.join(1)
+        if disconnect_wifi:
+            wifi_result['completed_before_fallback']=bool(wifi_result.get('command_succeeded') and
+                                                          wifi_result['completed_ns']<fallback_ns)
         Path(report).write_text(json.dumps({'plan':asdict(plan),'events':events,'error':error,
+            'stop_after_s':stop_after_s,'wifi_disconnect':wifi_result if disconnect_wifi else None,
             'transport_only_verified':error is None,'physical_stop_verified':False,
             'note':'Operator must observe actual wheels and stopping; UDP sends are not acknowledgments.'},indent=2),encoding='utf-8')
 
 
-def run_probe(plan,report,*,endpoint=None,journal=None,authorized=False,secured_ack=''):
+def run_probe(plan,report,*,endpoint=None,journal=None,authorized=False,secured_ack='',
+              stop_after_s=None,disconnect_wifi=False):
+    if stop_after_s is not None and not 0<stop_after_s<plan.duration_s:
+        raise ValueError('Stop check must interrupt inside the existing bounded pulse')
+    if disconnect_wifi and (journal is not None or stop_after_s is not None):
+        raise ValueError('Link-loss and STOP checks must run separately; no WiFi changes in journal tests')
     if journal is None and (not authorized or secured_ack!='WHEELS SECURED; SWITCH READY'):
         raise PermissionError('Physical bench probe requires explicit authorization and secured wheels')
     if journal is None:
@@ -77,7 +120,8 @@ def run_probe(plan,report,*,endpoint=None,journal=None,authorized=False,secured_
             raise ValueError('A known private car endpoint is required')
     report=Path(report);report.parent.mkdir(parents=True,exist_ok=True)
     context=mp.get_context('spawn');stop=context.Event()
-    process=context.Process(target=_probe_worker,args=(plan,endpoint,str(journal) if journal else None,str(report),stop),name='bounded-bench-probe')
+    process=context.Process(target=_probe_worker,args=(plan,endpoint,str(journal) if journal else None,str(report),stop,
+                                                      stop_after_s,disconnect_wifi),name='bounded-bench-probe')
     process.start()
     try:
         process.join(5)

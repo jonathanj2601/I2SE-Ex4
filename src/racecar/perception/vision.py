@@ -28,11 +28,13 @@ class RoadObservation:
 
 
 class RoadPerception:
-    def __init__(self, width=640, horizon=.50, prediction_ttl=.15, acquisition_frames=3,image_to_ground=None):
+    def __init__(self, width=640, horizon=.50, prediction_ttl=.15, acquisition_frames=3,image_to_ground=None,
+                 crop_processing=True):
         cv2.setNumThreads(1)
         if width < 160 or not .2 < horizon < .8:
             raise ValueError("Invalid working resolution or road ROI")
         self.width, self.horizon, self.prediction_ttl = width, horizon, prediction_ttl
+        self.crop_processing=crop_processing
         self.previous = None
         self.previous_time = None
         self.polarity = None
@@ -116,6 +118,7 @@ class RoadPerception:
         mask[int(.98*h):] = 0
         count, labels, stats, centers = cv2.connectedComponentsWithStats(mask, 8)
         candidates, boundary_labels, component_contrast, component_axes = [], [], {}, {}
+        component_sizes={}
         for label in range(1, count):
             x, y, bw, bh, area = stats[label]
             cx, cy = centers[label]
@@ -124,6 +127,11 @@ class RoadPerception:
                 boundary_labels.append(label)
                 continue
             if area < 4 or area > .012*w*h or bw > .22*w or bh < 2:
+                continue
+            # A component cut by the top of the road ROI is not an isolated
+            # dash. Real low-mounted footage otherwise links the visible center
+            # dashes to a clipped background/leg edge above the road horizon.
+            if y<=y0:
                 continue
             if cy < y0+3 or bw > 9*bh:
                 continue
@@ -139,7 +147,11 @@ class RoadPerception:
             if previous is not None and quality < 1.0:
                 continue
             component_axes[label]=(0.,1.,0.)
-            if cy>.78*h:
+            component_sizes[label]=(float(area),float(bw))
+            # The bottom ROI cuts a real near dash short: its truncated PCA
+            # can become horizontal although the full marking runs forward.
+            clipped_near=y+bh>=int(.98*h)
+            if cy>.78*h and not clipped_near:
                 moments=cv2.moments(np.uint8(component),binaryImage=True)
                 a,b,c=moments['mu20'],moments['mu02'],moments['mu11']
                 anisotropy=np.hypot(a-b,2*c)/max(1e-9,a+b)
@@ -152,6 +164,7 @@ class RoadPerception:
         values=np.asarray(candidates)
         xs,ys=values[:,0],values[:,1]
         axes=np.array([component_axes[p[3]] for p in candidates])
+        areas,widths=np.array([component_sizes[p[3]] for p in candidates]).T
         anchors=np.full(len(candidates),.5*w)
         if previous and previous.center:
             old=sorted(previous.center,key=lambda p:p[1])
@@ -159,6 +172,7 @@ class RoadPerception:
         scores=np.full(len(candidates),-np.inf)
         parents=np.full(len(candidates),-1,dtype=int)
         slopes=np.zeros(len(candidates));lengths=np.ones(len(candidates),dtype=int)
+        gaps=np.full(len(candidates),.25*h)
         # Vectorize all predecessor edges for a node; preserve the acyclic
         # near-to-far association without thousands of Python inner-loop calls.
         for i,(x,y,q,label) in enumerate(candidates):
@@ -168,6 +182,12 @@ class RoadPerception:
             if not i: continue
             dy,dx=ys[:i]-y,x-xs[:i]
             allowed=(dy>=5)&(dy<=.25*h)&(np.abs(dx)<=.16*w+.9*dy)
+            # On a ground plane, distant dashes get smaller and closer, even
+            # allowing handmade variation and missed marks. Do not extend a
+            # dense real chain into larger room/furniture blobs across a gap.
+            allowed &= (areas[i]<=np.maximum(40.,2.5*areas[:i]))
+            allowed &= (widths[i]<=np.maximum(8.,1.8*widths[:i]))
+            allowed &= (lengths[:i]<2)|(dy<=np.maximum(.08*h,2.5*gaps[:i]))
             safe_dy=np.maximum(dy,5)
             transition=scores[:i]+q+dy/h*5-np.abs(dx)/w*2
             distance=np.maximum(1,np.hypot(dx,dy))
@@ -180,6 +200,7 @@ class RoadPerception:
             if transition[parent]>base:
                 scores[i]=transition[parent];parents[i]=parent
                 lengths[i]=lengths[parent]+1;slopes[i]=dx[parent]/safe_dy[parent]
+                gaps[i]=dy[parent]
         chain=[];node=int(np.argmax(scores))
         while node>=0:
             chain.append(node);node=parents[node]
@@ -264,13 +285,24 @@ class RoadPerception:
                 before,after=points[max(0,i-1)],points[min(len(points)-1,i+1)]
                 tangent=np.array([after[0]-before[0],after[1]-before[1]])
                 agreement=abs(float(tangent@np.array([ax,ay])))/max(1,np.linalg.norm(tangent))
-                aligned.append(anisotropy>.35 and agreement>.80)
+                # A square/foreshortened dash has no reliable principal axis.
+                # The owner's real near dash has anisotropy ~.28 while its
+                # chain and both continuous boundaries agree. Treat its PCA as
+                # uninformative, rather than as evidence against the road.
+                # Strongly elongated transverse components still contradict it.
+                aligned.append(None if anisotropy<=.35 else agreement>.80)
             # Road dashes follow the local path tangent. Horizontal furniture
             # reflections and repeated transverse decorations cannot form a
             # centerline merely by lying inside a plausible polygon.
             # Perspective foreshortens distant longitudinal dashes until they
             # appear horizontal. Image-axis tests are meaningful only nearby.
-            if (not aligned and previous is None) or aligned and (not aligned[0] or sum(aligned)<.5*len(aligned)):
+            informative=[value for value in aligned if value is not None]
+            ambiguous_supported=(aligned and not informative and len(points)>=4 and span>=.20
+                                 and enough_quality and
+                                 self._corridor_supported([(p[0]/w,p[1]/h) for p in points],left,right))
+            if ((not aligned and previous is None) or
+                    informative and (not informative[0] or sum(informative)<.5*len(informative)) or
+                    aligned and not informative and not ambiguous_supported):
                 score *= .25
                 failures.append('marking-orientation')
         return score, points, left, right, mask, labels, [p[3] for p in points], failures
@@ -285,15 +317,23 @@ class RoadPerception:
             raise ValueError('Frame timestamp must be finite')
         h = round(image.shape[0]*self.width/image.shape[1])
         frame = cv2.resize(image,(self.width,h),interpolation=cv2.INTER_AREA)
-        gray = cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY)
+        y0 = int(self.horizon*h)
+        # Keep enough context for the largest Gaussian kernel; retain the
+        # original image coordinates and the entire permitted lookahead ROI.
+        top=max(0,y0-40) if self.crop_processing else 0
+        gray = cv2.cvtColor(frame[top:],cv2.COLOR_BGR2GRAY)
         smooth = cv2.GaussianBlur(gray,(3,3),0).astype(np.float32)
-        near_weight=np.clip((np.arange(h,dtype=np.float32)/h-.55)/.35,0,1)[:,None]
+        near_weight=np.clip((np.arange(top,h,dtype=np.float32)/h-.55)/.35,0,1)[:,None]
         small=cv2.GaussianBlur(smooth,(0,0),5)
         large=cv2.GaussianBlur(smooth,(0,0),12)
-        contrast = smooth-(small*(1-near_weight)+large*near_weight)
-        edges = cv2.Canny(smooth.astype(np.uint8),65,160)
-        y0 = int(self.horizon*h)
-        blur = float(cv2.Laplacian(gray[y0:],cv2.CV_32F).var())
+        contrast_roi = smooth-(small*(1-near_weight)+large*near_weight)
+        edges_roi = cv2.Canny(smooth.astype(np.uint8),65,160)
+        if top:
+            contrast=np.zeros((h,self.width),np.float32);contrast[top:]=contrast_roi
+            edges=np.zeros((h,self.width),np.uint8);edges[top:]=edges_roi
+        else:
+            contrast,edges=contrast_roi,edges_roi
+        blur = float(cv2.Laplacian(gray[y0-top:],cv2.CV_32F).var())
         prior=self.previous if self.previous_time is not None and 0<=now-self.previous_time<=self.prediction_ttl else None
         hypotheses = {name:self._hypothesis(contrast,sign,y0,prior,edges)
                       for name,sign in [("light-markings",1),("dark-markings",-1)]}

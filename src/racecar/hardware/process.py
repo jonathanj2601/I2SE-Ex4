@@ -63,8 +63,12 @@ def _worker(options,controls,commands,status,emergency,shutdown,ready):
             now=time.monotonic()
             if now>=next_send:
                 supervisor.tick();next_send=now+.05
+                packet=getattr(actuator,'last_packet',None)
                 _latest(status,{'state':supervisor.state.value,'reason':supervisor.reason,
-                                'monotonic_ns':time.monotonic_ns()})
+                                'monotonic_ns':time.monotonic_ns(),
+                                'transmitted_wheel_byte':packet[9] if packet else None,
+                                'transmitted_throttle_byte':packet[10] if packet else None,
+                                'transmitted_ns':getattr(actuator,'last_sent_ns',None)})
     except Exception as exc:
         if supervisor: supervisor.stop('supervisor-process-error',fault=True)
         _latest(status,{'state':'fault','reason':f'{type(exc).__name__}: {exc}'})

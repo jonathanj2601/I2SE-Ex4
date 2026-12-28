@@ -89,10 +89,16 @@ class UdpTransport:
 class CalibratedActuator:
     def __init__(self,transport,calibration,clock=time.monotonic_ns):
         self.transport,self.calibration,self.clock=transport,calibration,clock
+        self.last_packet=None
+        self.last_sent_ns=None
 
     def apply(self,command):
         if not command.is_valid_at(self.clock()):
             raise TimeoutError('Expired actuator request')
-        self.transport.send(self.calibration.encode(command))
+        packet=self.calibration.encode(command)
+        self.transport.send(packet)
+        # Successful local UDP send, not a vehicle acknowledgment/speed sensor.
+        self.last_packet=packet
+        self.last_sent_ns=self.clock()
 
     def close(self): self.transport.close()

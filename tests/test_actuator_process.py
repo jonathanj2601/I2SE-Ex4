@@ -95,3 +95,19 @@ def test_supervisor_observes_parent_process_death(tmp_path):
         assert entries[-1]['throttle']==0
     finally:
         if producer.is_alive(): producer.terminate();producer.join(2)
+
+
+def test_replacement_throttle_mapping_and_last_successful_send_are_explicit():
+    class FakeTransport:
+        fail=False
+        def send(self,packet):
+            if self.fail: raise OSError('injected local send error')
+    calibration=ActuatorCalibration(steering_left=96,steering_right=160,
+        throttle_forward=136,steering_limit=1,throttle_limit=1,throttle_deadband=4)
+    transport=FakeTransport();actuator=CalibratedActuator(transport,calibration,clock=lambda:100)
+    for request,expected in [(0,128),(.07,132),(.15,133),(.35,133),(.5,134),(.7,135),(1,136)]:
+        actuator.apply(DriveCommand(0,request,100,200))
+        assert actuator.last_packet[10]==expected and actuator.last_sent_ns==100
+    previous=actuator.last_packet;transport.fail=True
+    with pytest.raises(OSError): actuator.apply(DriveCommand(0,0,100,200))
+    assert actuator.last_packet==previous  # A failed neutral send must never be reported as successful.

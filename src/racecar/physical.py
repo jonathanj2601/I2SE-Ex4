@@ -18,7 +18,8 @@ from .recording.aligned import DecisionTimeline
 
 class CameraRun:
     def __init__(self,reader,controller,recording_root,*,actuator_factory=None,
-                 undistorter=None,on_status=None,on_images=None,on_sync=None,rotation=0):
+                 undistorter=None,on_status=None,on_images=None,on_sync=None,rotation=0,
+                 perception_horizon=.50):
         self.reader,self.controller,self.recording_root=reader,controller,recording_root
         self.actuator_factory,self.undistorter=actuator_factory,undistorter
         self.on_status=on_status or (lambda **_:None)
@@ -27,6 +28,7 @@ class CameraRun:
         self.actuator=None
         if rotation not in {0,180}: raise ValueError('Driving orientation must be upright or a verified 180-degree correction')
         self.rotation=rotation
+        self.perception_horizon=perception_horizon
 
     def emergency_stop(self):
         if self.actuator: self.actuator.stop()
@@ -42,7 +44,8 @@ class CameraRun:
         capture=LatestFrames(self.reader)
         timeline=DecisionTimeline()
         recordings=None
-        vision=RoadPerception(image_to_ground=self.controller.homography);last_id=-1;previous_pts=None;skipped=0;frames=0
+        vision=RoadPerception(image_to_ground=self.controller.homography,horizon=self.perception_horizon)
+        last_id=-1;previous_pts=None;skipped=0;frames=0
         missing_pts=nonincreasing_pts=0
         try:
             if self.actuator_factory:
@@ -52,7 +55,10 @@ class CameraRun:
             capture.start(paused=True)
             recordings=RecordingCoordinator(self.recording_root,self.reader,timeline=timeline,frame_transform=self.prepare_image)
             if record_requested(): recordings.start({'mode':'physical-race' if self.actuator_factory else 'camera-preview',
-                                                       'source':dict(self.reader.info)})
+                                                       'source':dict(self.reader.info),
+                                                       'perception':{'width':vision.width,'horizon':vision.horizon,
+                                                                     'crop_processing':vision.crop_processing},
+                                                       'controller_max_throttle':self.controller.config.max_throttle})
             capture.resume()
             # Drain and record pre-roll during countdown; never accumulate three
             # seconds of RTSP backlog before starting the actual control loop.
@@ -137,6 +143,12 @@ class CameraRun:
                     plan=ControlPlan(DriveCommand.neutral(time.monotonic_ns()),plan.target,plan.curvature_proxy,
                                      'camera-only' if self.actuator_factory is None else 'disarmed-preroll',
                                      trajectory=plan.trajectory)
+                wire_status=self.actuator.snapshot() if self.actuator else {}
+                if wire_status.get('transmitted_ns') is not None:
+                    # The latest completed UDP send may precede this decision;
+                    # retain its own timestamp rather than misalign it to CSV.
+                    observation.evidence['last_udp_send']={key:wire_status[key] for key in
+                        ('transmitted_ns','transmitted_throttle_byte','transmitted_wheel_byte')}
                 timeline.publish(observation,plan,stamp.pts_s,'running' if active else 'preroll')
                 overlay=annotate(frame.image,observation,plan,time_s=stamp.pts_s-first_pts,frame_id=stamp.frame_id)
                 # If the lens is corrected, draw geometry on that corrected view;
@@ -155,6 +167,10 @@ class CameraRun:
                 self.on_status(stage='running' if active else 'countdown',countdown=int(remaining+.999),
                     frames=frames,elapsed_s=elapsed,confidence=observation.confidence,observation=observation.state,
                     polarity=observation.polarity,processing_ms=observation.processing_ms,
+                    perception_reason=observation.reason,
+                    perception_width=vision.width,perception_horizon=vision.horizon,
+                    preflight_camera_ready=capture.timing_stable,
+                    preflight_track_ready=observation.state in {'measured','inferred'},
                     wheel=50+50*plan.command.steering,speed=100*plan.command.throttle,
                     safety_state=self.actuator.snapshot()['state'] if self.actuator else 'disarmed',
                     frame_age_ms=(time.monotonic_ns()-stamp.received_ns)/1e6,
@@ -162,11 +178,16 @@ class CameraRun:
                     camera_waiting=False,source_pts_s=stamp.pts_s,
                     source_missing_pts=missing_pts,source_nonincreasing_pts=nonincreasing_pts,
                     timestamp_warning=None,
+                    transmitted_throttle_byte=wire_status.get('transmitted_throttle_byte'),
+                    transmitted_wheel_byte=wire_status.get('transmitted_wheel_byte'),
+                    transmitted_ns=wire_status.get('transmitted_ns'),
                     decoded_frames=capture.decoded_frames,skipped_control_frames=skipped,**recordings.snapshot())
                 if active and elapsed>=duration: break
                 if not self.actuator_factory and time.monotonic()-session_started>=duration: break
                 if self.actuator_factory and not active and time.monotonic()-session_started>max(10,countdown+5):
-                    raise TimeoutError('Preflight did not obtain stable camera timing and reliable track evidence')
+                    raise TimeoutError('Preflight did not obtain stable camera timing and reliable track evidence: '
+                        f'camera_timing_stable={capture.timing_stable}, track={observation.state}, '
+                        f'reason={observation.reason or "none"}, waiting_keyframe={waiting_keyframe}')
         except Exception as exc:
             if recordings and recordings.session:
                 recordings.session.metadata['run_error']=f'{type(exc).__name__}: {exc}'
