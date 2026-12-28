@@ -1,45 +1,50 @@
-# Local installation and offline operation
+# Offline installation and execution
 
-Use the installed 64-bit Python 3.13.5 at:
-`C:\Users\jonat\AppData\Local\Programs\Python\Python313\python.exe`.
-Do not reuse an environment from another university project. The project `.venv`
-has been created. The owner approved installation; all 26 resolved distributions
-were installed from the local wheelhouse using the hash-pinned requirements.lock.
+Use 64-bit Python 3.13 on Windows. The project was verified with Python 3.13.5.
+All approved dependencies are hash-locked in requirements.lock; 26 distributions
+are cached in the ignored wheelhouse. No global packages or Apple drivers are needed
+for simulation, local analysis and the existing camera connection.
 
-| Direct dependency | Version | Purpose |
-|---|---|---|
-| numpy | 2.5.5 | Image arrays, geometry, simulation |
-| opencv-python-headless | 5.1.0.95 | Perception, calibration, drawing and image encoding |
-| av | 19.1.0 | FFmpeg-backed demux/decode/encode and media timestamps |
-| fastapi | 0.169.0 | Local API and static dashboard |
-| uvicorn | 0.58.0 | ASGI server without optional cloud or reload extras |
-| pytest | 9.2.0 | Automated tests |
-| httpx | 0.29.0 | Local API tests |
+The source checkout runs directly; no editable package install, build backend,
+Node, IDE, Codex runtime or external frontend asset is required.
 
-Imports and pip check passed. Actual synthetic H.264 and HEVC encode/decode tests
-passed, and all eleven private reference videos were decoded sequentially. These
-results do not verify the physical camera's stream. An offline resolver dry run
-with --ignore-installed also found every locked dependency locally. A complete
-Windows restart and actual clean-environment recovery remain pending.
-
-To restore the approved environment from the existing ignored wheelhouse:
-
-```powershell
-.\.venv\Scripts\python.exe -m pip install --no-index --find-links=wheelhouse --require-hashes -r requirements.lock
+```bat
+run.cmd doctor
+run.cmd
 ```
 
-No global packages, Apple drivers or network settings were changed by setup.
+Open http://127.0.0.1:8000. Hardware capabilities are disabled by default.
 
-```powershell
-.\.venv\Scripts\python.exe run.py doctor
-.\.venv\Scripts\python.exe scripts\test_foundation.py
+For a fresh checkout, first copy the approved wheelhouse alongside requirements.lock.
+It is intentionally absent from Git. Use the installed Python 3.13 interpreter:
+
+```bat
+py -3.13 scripts\install_offline.py --install
 ```
 
-`scripts\doctor.cmd` also runs from Windows Explorer. The current doctor is read-only
-and does not connect to hardware. Source-checkout execution does not require an
-editable package installation or a build backend.
+If the Python launcher is unavailable, replace `py -3.13` with the full path to your
+actual Python 3.13 executable. The installer creates/uses only this project's .venv
+and invokes pip with --no-index and --require-hashes. It downloads nothing and does
+not change execution policy, firewall or system settings. Existing environments are
+not deleted. Review package installation before running it on a new machine.
 
-Before physical camera use, verify a local H.264 file, available HEVC decoding and
-actual decoded HEVC test material. Decoder enumeration alone is not a hardware test.
-Then verify the real live stream after explicit user authorization. Offline launch
-must also be retested after a complete Windows restart.
+Read-only wheelhouse availability verification:
+
+```bat
+.venv\Scripts\python.exe scripts\install_offline.py
+```
+
+This offline resolver dry-run passed for all 26 locked distributions. Imports,
+pip check and H.264/HEVC encode/decode tests passed. A clean Windows reboot and an
+actual fresh-environment restoration remain separate manual acceptance tests.
+
+```bat
+run.cmd analyze --source "path\to\local-video.mp4"
+run.cmd simulate --layout all --style all --strategy both
+run.cmd calibrate --help
+.venv\Scripts\python.exe -m pytest -q
+```
+
+Camera/actuator authorization and the exact physical sequence are in FINALS_HE.md.
+All CMD launchers call project Python directly and do not depend on PowerShell
+execution policy. Stop the previous camera client before opening another one.

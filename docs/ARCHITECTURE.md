@@ -1,65 +1,81 @@
 # Architecture
 
-## Boundaries
+The implementation runs from a source checkout with local Python wheels and local
+frontend assets. No cloud/model service or internet connection is needed at runtime.
 
-`acquisition` provides image data and source/local timestamps. `perception` produces
-geometric evidence and uncertainty. `planning/control` select a local target and
-normalized steering/throttle. `hardware` owns packet encoding and an independently
-scheduled safety supervisor. `simulation` supplies only camera observations to the
-controller; its ground truth belongs to the evaluator. `recording` and `web` consume
-snapshots without blocking control.
+```mermaid
+flowchart LR
+  Camera[One FPV source] --> Demux[PyAV demux/decode]
+  Demux --> Original[Bounded original-packet recorder]
+  Demux --> Latest[Latest decoded frame]
+  Latest --> Correct[Optional calibrated lens/orientation correction]
+  Correct --> Vision[Contrast + geometry + temporal perception]
+  Vision --> Control[Predictive steering and speed envelope]
+  Control --> Lease[Expiring normalized command]
+  Lease --> Safety[Independent actuator process]
+  Safety --> UDP[Calibrated UDP transport]
+  Demux --> Every[Every-frame recording queue]
+  Control --> Timeline[Timestamped decision timeline]
+  Timeline --> Every
+  Every --> Evidence[Overlay + native-rate CSV + diagnostics]
+  Vision --> Preview[Latest-only JPEG encoder]
+  Preview --> Web[Local MJPEG dashboard]
+  Web --> Stop[Priority stop event]
+  Stop --> Safety
+  Sim[Procedural simulator FPV] --> Latest
+  Sim -. evaluation only .-> Results[Laps + whole-footprint containment]
+```
 
-The package currently implements foundational contracts and environment diagnostics.
-The component names below describe the approved design, not finished modules.
+Simulator/replay orchestration and CameraRun use the same RoadPerception and
+PredictiveController classes. A static camera homography is calibration, not a map.
+No route coordinates, simulator position/speed or lap truth enter driving decisions.
 
-## Contracts
+## Data and timing
 
-- Steering is normalized: -1 left, 0 centered, +1 right. Throttle is 0 stopped
-  through 1 forward. These are requests, not measured speed or wire bytes.
-- Every motion request has a monotonic creation time and exclusive expiration.
-- Source PTS is distinct from local receive and processing timestamps. Missing PTS
-  is represented explicitly; finite negative PTS from media containers is allowed.
-- Perception will distinguish observed, inferred, predicted and unknown portions.
-- Pixel geometry is the useful baseline before metric camera calibration exists.
+FrameStamp separates source PTS from local monotonic arrival. Source timing is
+retained for video/CSV; monotonic time governs freshness, deadlines and command
+expiry. CameraRun continuously drains the source in a capture thread. Control reads
+one latest frame; skipped control frames are counted. Native recording independently
+receives every decoded frame. A bounded annotation worker waits briefly for the
+matching decision; skipped frames explicitly use a prior valid request and label
+held evidence. It never invents a newly measured centerline for a skipped frame.
 
-## Perception decision
+PacketTap/FrameTap detach safely during recording changes. Disk writing and segment
+finalization run separately. Queue saturation and writer/manifest errors are faults,
+not silently accepted frame loss. Known codec reorder buffers are drained on stop.
+The original master remains unmodified; rectification/rotation belong to derivatives.
 
-White and pink handmade tracks can have identical colors inside and outside the
-road. Therefore surface segmentation cannot define road membership by itself.
-Candidate marking contrast, continuous boundary geometry, dashed chains, local
-connectivity and temporal continuity define the selected corridor. Two contrast
-polarities are scored with hysteresis. Unknown/occluded frames must not trigger
-automatic appearance recalibration. Track layout is never memorized.
+Native camera reads have timeouts. If a native capture thread cannot exit, restart
+the application before reconnecting. The actuator process remains independent and
+expires requests even if vision/native decoding/UI is blocked. This is fail-safe
+software behavior, not proof the car firmware obeys neutral after a lost radio link.
 
-The semantic representation will use consistent artificial colors while retaining
-uncertainty. A trajectory is a separate estimate, not a measured road marking.
+## Safety and capabilities
 
-## Timing and isolation
+```mermaid
+stateDiagram-v2
+  [*] --> DISARMED
+  DISARMED --> ARMED: deliberate authorization + verified profile
+  ARMED --> RUNNING: first fresh command
+  RUNNING --> STOPPED: operator stop / race deadline
+  RUNNING --> FAULT: stale frame / expired command / communication failure
+  FAULT --> DISARMED: explicit fault clearance
+  STOPPED --> ARMED: new deliberate arming
+```
 
-One ingest session serves perception, recording and preview. Control consumes the
-latest decoded frame; encoded inter-frame dependencies cannot be dropped blindly.
-A capture process can be terminated if a native decoder blocks. The actuator
-supervisor must expire requests even while capture, perception or the UI is stalled.
-Video/CSV recording has bounded asynchronous work and explicit drop/fault accounting.
+Default dashboard startup cannot open the camera or construct a motor transport.
+Camera capability requires a known source and explicit authorization. Camera-only
+mode has no actuator factory. Physical racing additionally requires operator
+presence, an actually verified private profile and fresh ARM REAL CAR confirmation.
+Faults latch across runs until explicitly cleared. Basic verified hardware can use
+image-space control; metric control additionally requires lens/ground/dynamics data.
 
-## Safety
+Normalized steering is -1 left to +1 right. Wheel display/CSV is 0–100, centered at
+50. Throttle is a normalized forward request, not measured speed. Verified actuator
+ranges/deadbands map requests into packet bytes. Model speed is labeled as an
+estimate. Firmware watchdog behavior and physical stopping distance need observation.
 
-Initial state DISARMED. Deliberate arming precedes physical motion. Faults latch;
-reconnection never rearms. UI stop and local stop override smoothing. A working
-network allows best-effort repeated neutral packets, but complete link loss requires
-a verified firmware watchdog or a physical cutoff. None has been measured yet.
-No physical sender is constructed by environment inspection or camera-only mode.
-
-## Network
-
-The laptop is the car's sole assumed WiFi client and sole video-stream client.
-iPhone USB tethering is a candidate separate dashboard link. Safari-to-Windows
-reachability and operation without cellular service are not verified. No bridge,
-router changes, firewall changes or simultaneous wireless capability is assumed.
-
-## Calibration
-
-The 120-degree manufacturer claim does not identify a lens model. Compare calibrated
-pinhole distortion and fisheye models on held-out views. Live and app recording may
-have different resolution/crop. Proportional input and gyro stabilization require
-measuring effective steering gain, deadband, lag and speed dependence.
+The laptop is the sole car WiFi client. iPhone dashboard access uses a separately
+verified local link; USB tethering reachability is not assumed. Default binding is
+localhost. Explicit private-interface binding requires an access code. No automatic
+bridging, firewall changes, driver installation or public binding is performed.

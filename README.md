@@ -1,85 +1,78 @@
-# The Amazing Race — Autonomous FPV RC Racing
+# Amazing Race — autonomous FPV RC car
 
-An Introduction to Software Engineering project at Ariel University. The goal is
-to complete as many valid autonomous laps as possible in one minute, with at least
-one full lap in **under 60 seconds**, without crossing the road's outer boundaries.
-Following the dashed center marking is permitted.
+An offline Windows/Python system for driving a proportional-steering RC car from
+its camera frames. The objective is the most valid laps in 60 seconds, with at
+least one contained physical lap under a minute. Driving over the dashed centerline
+is allowed; the entire car must remain between the outer road boundaries.
 
-The system targets an ordinary Windows 11 laptop, CPU processing and offline
-operation. The reported vehicle is a TELECAR FPV CAR 6401. Manufacturer claims and
-starter protocol values remain unverified on this particular vehicle.
+## Start
 
-## Current status
+From this checkout, double-click **run.cmd**, or run it in CMD. Open
+http://127.0.0.1:8000. Default startup supports simulation and local video analysis;
+it cannot connect to a car or initialize a motor sender.
 
-Development has started. The foundation includes shared command/timestamp contracts,
-an environment diagnostic, dependency declarations, tests and engineering documents.
-The offline environment and timestamp-preserving video reader are locally verified.
-A standalone camera-only diagnostic is implemented in the working tree and is
-proposed as a separate milestone commit; see [camera instructions](docs/CAMERA.md).
-Perception, autonomous control, simulation, recording and the mobile dashboard
-remain **under development**, not validated capabilities yet.
-No physical camera connection, motor test or autonomous race has been performed.
-
-## Intended operation
-
-1. Analyze recorded FPV video with centerline, control and semantic overlays.
-2. Run a genuinely closed-loop FPV simulator through the same perception/controller.
-3. Preview and diagnose the physical camera without a motor-control sender.
-4. Deliberately arm and run physical autonomous races after hardware verification.
-
-The planned perception adapts to light, pink and dark surfaces and both marking
-polarities. It uses local contrast, continuous boundaries, dashed center geometry
-and temporal consistency. Road and non-road areas may have the same surface color.
-The controller receives geometric observations and uncertainty, never a simulator
-map, vehicle ground truth or a hardcoded sequence of turns.
-
-## Local environment check
-
-The project uses a dedicated `.venv` based on the user's installed Python 3.13.
-From the project root, run:
-
-```powershell
-.\.venv\Scripts\python.exe run.py doctor
-.\.venv\Scripts\python.exe scripts\test_foundation.py
+```bat
+run.cmd doctor
+run.cmd
+run.cmd analyze --source "path\to\local-video.mp4"
+run.cmd simulate --layout all --style all --strategy both
+run.cmd verify-recording recordings\SESSION_ID
 ```
 
-The doctor reports missing dependencies with exit code 2. It does not open a camera,
-create an actuator sender or contact a vehicle. See [installation](docs/INSTALLATION.md)
-before installing dependencies. No temporary assistant runtime is required.
+[Installation and offline restore](docs/INSTALLATION.md) ·
+[Exact finals/hardware instructions in Hebrew](docs/FINALS_HE.md) ·
+[Requirement-by-requirement audit](docs/REQUIREMENTS_AUDIT.md)
 
-## Architecture and documentation
+## Implemented
 
-Single timestamped video ingest → perception/uncertainty → local path and speed
-planning → shared controller → independent safety supervisor → selected actuator.
-Recording and the web dashboard must not block the control loop.
+- One explicitly authorized camera connection, H.264/HEVC decoding and source timing.
+- Continuous MJPEG preview; latest-frame control without an accumulating image queue.
+- Adaptive contrast/geometry perception for white, pink and dark tracks, temporal
+  acquisition, semantic diagnostics and explicit measured/inferred/unknown states.
+- Predictive steering, image-space fallback, calibrated pure pursuit, curvature/
+  visibility/braking speed planning and bounded acceleration.
+- Procedural closed-loop FPV simulation with configurable camera, steering/vehicle
+  response and delays. Simulator truth is reserved for evaluation.
+- Separate actuator supervisor process, deliberate arming, stale-data/command expiry,
+  latched faults, emergency stop and verified-profile gating.
+- Original encoded video, annotated video and native-frame-rate four-column CSV;
+  nonblocking recording controls, session IDs, manifests and local downloads.
+- Responsive local web application, synchronization screen, offline assets, replay,
+  simulation and separately enabled camera/racing modes.
+- Offline calibration tools and bounded, explicitly authorized secured-wheel probes.
 
-- [Requirements and acceptance criteria](docs/SRS.md)
-- [Architecture and safety boundaries](docs/ARCHITECTURE.md)
-- [Dependencies and offline setup](docs/INSTALLATION.md)
-- [Validation strategy and current results](docs/TESTING.md)
-- [Implementation progress and traceability](docs/TRACEABILITY.md)
-- [AI usage](AI_USAGE.md) and [third-party acknowledgements](THIRD_PARTY_NOTICES.md)
+## Evidence and limits
 
-## Safety and evidence
+The owner verified a real camera stream: H.264, 1280x720, approximately 25 FPS and
+zero interruptions in a 60-second test. Manufacturer HEVC/20 FPS and app-recording
+1080p claims are separate; the software does not force them onto the live stream.
 
-Physical operation must default to DISARMED, require deliberate arming, expire
-stale commands and latch faults. Software cannot guarantee stopping after complete
-communication loss unless the vehicle firmware provides a verified watchdog.
-The vehicle's underside power switch is the reported physical cutoff; accessibility
-and actual stopping behavior still require a controlled test.
+A complete 18-case synthetic comparison improved first white/pink oval laps from
+29.8/30.6 seconds to 18.8/19.2 seconds, with three valid laps and no departures in
+those predictive cases. Other layouts/appearances still stopped before a lap.
+These are simulated results, not proof of physical racing or universal robustness.
+A complete 1505-frame known no-track clip was rejected; this is not a general
+false-positive guarantee. Tests and current evidence are in PROJECT_STATUS.md.
 
-Required race evidence is an unmodified source recording, synchronized overlay and
-CSV with `time,frame,wheel,speed`. Camera FPS, recording FPS and command frequency
-are separate quantities. Original PTS and additional diagnostics will be preserved.
+Physical steering/throttle, firmware link-loss stopping, floor performance and
+actual iPhone USB reachability remain unverified. A physical lap is a mandatory
+remaining acceptance gate. Never mark private verification flags true without
+performing the tests. The image-space baseline can be tested after basic hardware
+checks; metric racing additionally requires measured camera/dynamics calibration.
 
-## Repository privacy and development history
+## Engineering and submission
 
-The entire private `reference/` directory, `.venv`, credentials, local hardware
-profiles, wheelhouse and generated recordings are ignored. Public fixtures will be
-procedurally generated; private photos/videos are not redistributed. Technical
-documents summarize independently established requirements without embedding the
-raw assignment or reference media.
+[SRS](docs/SRS.md) · [Architecture and diagrams](docs/ARCHITECTURE.md) ·
+[Simulator review](docs/SIMULATION_REVIEW.md) · [Racing control](docs/RACING.md) ·
+[Testing](docs/TESTING.md) · [Recording](docs/RECORDING.md) ·
+[Tuning and benchmarks](docs/TUNING_AND_BENCHMARKS.md) ·
+[Demonstration](docs/DEMONSTRATION.md) · [Results](docs/RACE_RESULTS.md) ·
+[AI disclosure](AI_USAGE.md)
 
-Each functional milestone has tests and documentation. Staging/committing requires
-the owner's explicit approval after reviewing the exact file list; every push
-requires separate approval. No physical results or development history are fabricated.
+The required demonstration includes both original car FPV and an external iPhone
+video of actual autonomous driving. Keep original/overlay/CSV, external footage and
+synchronization evidence together. Private references, photos, recordings, wheels,
+credentials and local profiles are excluded from Git. No forms are submitted by
+this project. The owner submits the repository link and required demonstration.
+
+Integrated camera startup: see [the Hebrew retest guide](docs/CAMERA_RETEST_HE.md).
