@@ -1,0 +1,21 @@
+/* Keep primary controls reachable on a phone while inspecting the camera. */
+@media (max-width: 800px) {
+  body { padding-bottom: 90px; }
+  .layout .side { order: 0; }
+  #start, #stop {
+    position: fixed;
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    z-index: 100;
+    margin: 0;
+    min-height: 54px;
+    box-shadow: 0 8px 28px #000b;
+    font-size: 13px;
+  }
+  #start { left: 16px; width: calc(100% - 156px); }
+  #stop { right: 16px; width: 112px; }
+  .notice { overflow-wrap: anywhere; }
+  td:first-child { overflow-wrap: anywhere; max-width: 135px; }
+  td, th { padding: 6px; font-size: 11px; }
+  .detail { gap: 10px; }
+}
+.session-files { display: flex; gap: 8px; flex-wrap: wrap; }

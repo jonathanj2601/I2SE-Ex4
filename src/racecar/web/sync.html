@@ -1,0 +1,6 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Recording synchronization</title><style>body{margin:0;background:#06121a;color:white;font:5vw system-ui;display:grid;place-items:center;height:100vh;text-align:center}strong{display:block;font-size:30vh}small{font-size:2vw}body.flash{background:white;color:black}</style>
+<main><strong id="number">READY</strong><div id="label">Recording synchronization</div><small>Both cameras must capture this screen. The recorded visual event determines alignment.</small></main>
+<script>
+let serial=null;async function poll(){try{let s=await(await fetch('/api/status')).json();if(s.stage==='countdown'){document.getElementById('number').textContent=s.countdown;document.getElementById('label').textContent='Prepare both recordings'}else if(serial!==null&&s.sync_serial&&s.sync_serial!==serial){document.body.classList.add('flash');document.getElementById('number').textContent='SYNC';document.getElementById('label').textContent=s.session_id||'Start marker';setTimeout(()=>document.body.classList.remove('flash'),350)}serial=s.sync_serial||0}catch(e){document.getElementById('label').textContent='Dashboard disconnected'}setTimeout(poll,100)}poll();
+</script></html>

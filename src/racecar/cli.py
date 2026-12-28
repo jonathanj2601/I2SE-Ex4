@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import platform
 import sys
+import runpy
 
 from . import __version__
 
@@ -40,10 +41,25 @@ def environment_report() -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv=list(sys.argv[1:] if argv is None else argv)
+    entrypoints={'dashboard':'dashboard.py','camera':'camera_preview.py','analyze':'analyze_video.py',
+                 'simulate':'benchmark_simulation.py','verify-recording':'verify_recording.py',
+                 'calibrate':'calibrate_camera.py'}
+    if not argv: argv=['dashboard']
+    if argv[0] in entrypoints:
+        script=Path(__file__).resolve().parents[2]/'scripts'/entrypoints[argv[0]]
+        previous=sys.argv
+        try:
+            sys.argv=[str(script),*argv[1:]]
+            runpy.run_path(str(script),run_name='__main__')
+        finally: sys.argv=previous
+        return 0
     parser = argparse.ArgumentParser(description="Amazing Race offline RC toolkit")
     parser.add_argument("--version", action="version", version=__version__)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("doctor", help="Inspect the local environment without network I/O")
+    for command in entrypoints:
+        sub.add_parser(command,help='Run the '+command+' tool (append --help for its options)')
     args = parser.parse_args(argv)
     if args.command == "doctor":
         report = environment_report()
