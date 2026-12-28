@@ -16,6 +16,14 @@ paths. No private files are tracked; no files have been staged.
 
 ## Planned component validation
 
+Acquisition implementation now passes actual synthetic H.264/HEVC decoding and
+variable-PTS preservation tests. The environment/video subset has 11 passing tests;
+the complete current working tree has 16 passing tests (plus six unittest subtests).
+The additional five tests cover the separate camera-diagnostic milestone: network
+opt-in, worker output/rotation, corrupt input, CLI isolation and local preview HTTP.
+All eleven private references were decoded end to end. This measures local decoding,
+not vision accuracy, live latency or physical driving. Reports stay under reports/.
+
 - Acquisition: frame counts/PTS, codecs, stream timeouts and latest-frame behavior.
 - Perception: manually labeled visible center/boundary geometry, polarity, pink/white
   identical inside/outside surfaces, tight curves, adjacent sections and occlusion.

@@ -6,8 +6,8 @@ Statuses are evidence-based. `Planned` means no completed behavior is claimed.
 |---|---|---|---|
 | Repository privacy | NFR05 | Implemented and checked | check-ignore confirmed; tracked-file list empty |
 | Contracts | SR02, NFR02 | Implemented; six tests pass | models.py and test_contracts.py |
-| Local environment | NFR01 | venv created; installation approved separately | doctor; wheelhouse/import/decode verification next |
-| Camera-only | FR06, SR05 | Planned, immediate priority | No connection permitted by assistant |
+| Local environment | NFR01 | Installed and locally verified | 26 hash-locked distributions; imports/pip check/offline resolver and codec tests pass; reboot pending |
+| Camera-only | FR06, SR05 | Implemented in working tree; physical verification pending | Five diagnostic tests pass; separate commit proposed; no physical connection performed |
 | Perception | FR05, FR14–17 | Planned | Eight FPV references, negative clip, synthetic styles |
 | Control and supervisor | FR01–04, SR01–04/SR06 | Planned | Mock/failure tests before any physical operation |
 | Closed-loop simulation | FR07–08, NFR04 | Planned | Multiple procedural layouts, three appearances |

@@ -3,7 +3,8 @@
 Use the installed 64-bit Python 3.13.5 at:
 `C:\Users\jonat\AppData\Local\Programs\Python\Python313\python.exe`.
 Do not reuse an environment from another university project. The project `.venv`
-has been created; third-party installation requires the owner's separate approval.
+has been created. The owner approved installation; all 26 resolved distributions
+were installed from the local wheelhouse using the hash-pinned requirements.lock.
 
 | Direct dependency | Version | Purpose |
 |---|---|---|
@@ -15,13 +16,19 @@ has been created; third-party installation requires the owner's separate approva
 | pytest | 9.2.0 | Automated tests |
 | httpx | 0.29.0 | Local API tests |
 
-These versions and Windows wheel metadata were inspected on PyPI. Installation,
-codec capability and offline recovery are separate verification steps. Resolved
-transitive versions and wheel hashes will be recorded in `requirements.lock`.
+Imports and pip check passed. Actual synthetic H.264 and HEVC encode/decode tests
+passed, and all eleven private reference videos were decoded sequentially. These
+results do not verify the physical camera's stream. An offline resolver dry run
+with --ignore-installed also found every locked dependency locally. A complete
+Windows restart and actual clean-environment recovery remain pending.
 
-After approval, download binary wheels into ignored `wheelhouse/`, generate a
-hash-pinned lock, and install into `.venv` from those local files. No global packages,
-Apple drivers or network settings are changed by Python dependency setup.
+To restore the approved environment from the existing ignored wheelhouse:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install --no-index --find-links=wheelhouse --require-hashes -r requirements.lock
+```
+
+No global packages, Apple drivers or network settings were changed by setup.
 
 ```powershell
 .\.venv\Scripts\python.exe run.py doctor
