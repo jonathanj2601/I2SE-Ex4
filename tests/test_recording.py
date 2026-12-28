@@ -68,3 +68,23 @@ def test_native_25fps_frame_durations_are_preserved(tmp_path):
         with av.open(str(recorder.directory/name)) as video:
             frames=list(video.decode(video=0))
         assert [float(f.duration*f.time_base) for f in frames]==pytest.approx([.04]*5,abs=1e-6)
+
+
+def test_resolution_change_is_explicitly_rejected(tmp_path):
+    with SessionRecorder(tmp_path) as recorder:
+        image=np.zeros((96,160,3),np.uint8)
+        recorder.submit(RecordingFrame(0,0,image,image,50,0,{}))
+        changed=np.zeros((120,160,3),np.uint8)
+        with pytest.raises(ValueError,match='resolution changed'):
+            recorder.submit(RecordingFrame(1,.05,changed,changed,50,0,{}))
+
+
+def test_manifest_disk_failure_is_reported_to_caller(tmp_path,monkeypatch):
+    from pathlib import Path
+    original=Path.write_text
+    def fail_manifest(path,*args,**kwargs):
+        if path.name=='session.json': raise OSError('injected disk-full error')
+        return original(path,*args,**kwargs)
+    monkeypatch.setattr(Path,'write_text',fail_manifest)
+    recorder=SessionRecorder(tmp_path)
+    with pytest.raises(RuntimeError,match='Manifest write failed'): recorder.close()

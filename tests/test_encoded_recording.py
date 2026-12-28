@@ -76,3 +76,17 @@ def test_slow_disk_reports_backpressure_without_blocking_ingest(tmp_path):
         finally:
             release.set()
             recorder.close()
+
+
+def test_non_reordered_h264_can_derive_missing_dts_without_reencoding(tmp_path):
+    path=make_video(tmp_path/'input.mp4',count=5)
+    output=tmp_path/'original.mp4'
+    with VideoReader(str(path)) as source:
+        with EncodedRecorder(output,source.stream) as recorder:
+            for packet in source.container.demux(source.stream):
+                if not packet.size: continue
+                packet.dts=None
+                recorder.submit(packet)
+    assert [p[0] for p in packets(output)]==[p[0] for p in packets(path)]
+    report=json.loads(output.with_suffix('.bitstream.json').read_text())
+    assert report['dts_derived_from_pts_without_b_frames']==5

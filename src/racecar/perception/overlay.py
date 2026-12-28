@@ -3,6 +3,16 @@ import cv2
 import numpy as np
 
 
+def semantic_view(observation,plan):
+    if observation.semantic is None: return None
+    image=observation.semantic.copy();h,w=image.shape[:2]
+    trajectory=plan.trajectory or (((.5,.99),plan.target) if plan.target is not None else ())
+    if len(trajectory)>1:
+        points=np.array([(round(x*w),round(y*h)) for x,y in trajectory],np.int32)
+        cv2.polylines(image,[points],False,(220,230,50),2,cv2.LINE_AA)
+    return image
+
+
 def annotate(image, observation, plan, *, time_s=0., frame_id=0):
     result=image.copy()
     h,w=result.shape[:2]

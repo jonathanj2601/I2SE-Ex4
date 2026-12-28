@@ -45,6 +45,7 @@ class SessionRecorder:
         self.accepted=self.written=0
         self.last_frame_id=-1
         self.last_pts=None
+        self.native_shape=None
         self.duration_estimated_frames=0
         self.metadata=metadata or {}
         self.decoded_original=decoded_original
@@ -69,6 +70,8 @@ class SessionRecorder:
             raise ValueError("Frames and timestamps must increase strictly")
         if frame.original.shape!=frame.overlay.shape:
             raise ValueError("Source and overlay must preserve identical resolution")
+        if self.native_shape is not None and frame.original.shape!=self.native_shape:
+            raise ValueError('Native resolution changed; start a new calibrated segment')
         copy=RecordingFrame(frame.frame_id,frame.pts_s,
                             frame.original.copy() if self.decoded_original else frame.original,
                             frame.overlay.copy(),
@@ -78,6 +81,7 @@ class SessionRecorder:
         except Full:
             raise RecordingBackpressure("Recorder queue full; control must not wait") from None
         self.accepted+=1
+        self.native_shape=frame.original.shape
         self.last_frame_id,self.last_pts=frame.frame_id,frame.pts_s
 
     def _write(self):
@@ -149,10 +153,10 @@ class SessionRecorder:
                     'timing':'source intervals preserved at microsecond precision; normalized to first PTS',
                     'duration_estimated_frames':self.duration_estimated_frames,
                     'physical_results_verified':False}
-            (self.directory/'session.json').write_text(json.dumps(report,indent=2),encoding='utf-8')
+            try: (self.directory/'session.json').write_text(json.dumps(report,indent=2),encoding='utf-8')
+            except Exception as exc: self.error=self.error or f'Manifest write failed: {exc}'
 
     def close(self,timeout=30):
-        if self.closed: return
         self.closed=True
         self.stop_event.set()
         self.thread.join(timeout)

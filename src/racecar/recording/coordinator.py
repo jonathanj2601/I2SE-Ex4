@@ -1,14 +1,18 @@
 """Recording segments with nonblocking stop and explicit asynchronous failures."""
 from concurrent.futures import ThreadPoolExecutor
 
-from .encoded import EncodedRecorder
+from .encoded import EncodedRecorder,PacketTap
 from .session import SessionRecorder
+from .aligned import AlignedFrameRecorder,FrameTap
 
 
 class RecordingCoordinator:
-    def __init__(self,root,source=None):
+    def __init__(self,root,source=None,*,timeline=None,frame_transform=None):
         self.root,self.source=root,source
         self.session=self.encoded=None
+        self.tap=None
+        self.timeline=timeline;self.aligned=None;self.frame_tap=None
+        self.frame_transform=frame_transform
         self.finalizers=ThreadPoolExecutor(max_workers=1,thread_name_prefix='recording-finalizer')
         self.pending=[]
         self.last_session_id=None
@@ -25,10 +29,15 @@ class RecordingCoordinator:
         if copy_encoded:
             try:
                 self.encoded=EncodedRecorder(self.session.directory/'original.mp4',self.source.stream)
-                self.source.packet_sink=self.encoded.submit
+                self.tap=PacketTap(self.encoded)
+                self.source.packet_sink=self.tap
             except Exception:
                 self.session.close();self.session=None
                 raise
+        if self.timeline is not None:
+            self.aligned=AlignedFrameRecorder(self.session,self.encoded,self.timeline,image_transform=self.frame_transform)
+            self.frame_tap=FrameTap(self.aligned)
+            self.source.frame_sink=self.frame_tap
         self.session.mark_sync('recording-requested')
         return self.last_session_id
 
@@ -52,9 +61,9 @@ class RecordingCoordinator:
                 'recording_finalizing':sum(not f.done() for f in self.pending)}
 
     @staticmethod
-    def _finalize(session,encoded):
+    def _finalize(session,encoded,aligned=None):
         errors=[]
-        for writer in (encoded,session):
+        for writer in (aligned,encoded,session):
             if writer is None: continue
             try: writer.close()
             except Exception as exc: errors.append(str(exc))
@@ -63,14 +72,18 @@ class RecordingCoordinator:
     def stop(self):
         if not self.session: return
         if self.source is not None: self.source.packet_sink=None
+        if self.tap: self.tap.detach();self.tap=None
+        if self.source is not None: self.source.frame_sink=None
+        if self.frame_tap: self.frame_tap.detach();self.frame_tap=None
         session,encoded=self.session,self.encoded
+        aligned=self.aligned;self.aligned=None
         self.session=self.encoded=None
-        self.pending.append(self.finalizers.submit(self._finalize,session,encoded))
+        self.pending.append(self.finalizers.submit(self._finalize,session,encoded,aligned))
 
     def check(self):
         for future in self.pending:
             if future.done(): future.result()
-        for writer in (self.session,self.encoded):
+        for writer in (self.session,self.encoded,self.aligned):
             if writer and writer.error: raise RuntimeError(writer.error)
 
     def close(self):

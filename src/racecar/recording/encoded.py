@@ -9,6 +9,19 @@ import av
 from .session import RecordingBackpressure
 
 
+class PacketTap:
+    """Detach a live callback atomically before asynchronously closing its writer."""
+    def __init__(self,writer):
+        self.writer=writer;self.lock=threading.Lock()
+
+    def __call__(self,packet):
+        with self.lock:
+            if self.writer is not None: self.writer.submit(packet)
+
+    def detach(self):
+        with self.lock: self.writer=None
+
+
 class EncodedRecorder:
     """Copy H.264/HEVC packets; never decode/re-encode or open another source.
 
@@ -31,6 +44,7 @@ class EncodedRecorder:
         self.error=None
         self.accepted=self.written=self.skipped_until_keyframe=0
         self.started=False
+        self.derived_dts_packets=0
         self.start_source_pts_s=None
         self.first_pts=self.last_pts=None
         self.time_base=str(template.time_base)
@@ -42,8 +56,14 @@ class EncodedRecorder:
     def submit(self, packet):
         if self.closed or self.error:
             raise RuntimeError(f'Encoded recording unavailable: {self.error or "closed"}')
-        if not packet.size or packet.pts is None or packet.dts is None:
+        if not packet.size:
             return
+        if packet.pts is None: raise ValueError('Encoded video packet is missing presentation timing')
+        dts=packet.dts
+        if dts is None:
+            if self.template.codec_context.name=='h264' and not self.template.codec_context.has_b_frames:
+                dts=packet.pts;self.derived_dts_packets+=1
+            else: raise ValueError('Decode timing is missing for a possibly reordered stream')
         if not self.started:
             if not packet.is_keyframe:
                 self.skipped_until_keyframe+=1
@@ -51,7 +71,7 @@ class EncodedRecorder:
             self.started=True
             self.start_source_pts_s=float(packet.pts*packet.time_base)
         clone=av.Packet(bytes(packet))
-        clone.pts,clone.dts,clone.duration=packet.pts,packet.dts,packet.duration
+        clone.pts,clone.dts,clone.duration=packet.pts,dts,packet.duration
         clone.time_base=packet.time_base
         clone.is_keyframe=packet.is_keyframe
         try:
@@ -95,20 +115,22 @@ class EncodedRecorder:
                         output_first_pts=float(first.pts*first.time_base)
                 except Exception as exc:
                     self.error=self.error or f'Final recording validation: {exc}'
-            self.path.with_suffix('.bitstream.json').write_text(json.dumps({
+            report={
                 'accepted_packets':self.accepted,'written_packets':self.written,
                 'skipped_before_keyframe':self.skipped_until_keyframe,
                 'first_source_pts_s':self.first_pts,'last_source_pts_s':self.last_pts,
                 'source_time_base':self.time_base,'error':self.error,
+                'dts_derived_from_pts_without_b_frames':self.derived_dts_packets,
                 'output_first_pts_s':output_first_pts,
                 'presentation_offset_s':output_first_pts-self.first_pts
                     if output_first_pts is not None and self.first_pts is not None else None,
                 'format':'Original encoded packets in fragmented MP4; no video re-encoding',
                 'timing':'Source intervals preserved; fragmented MP4 may add a constant presentation offset, reported above'
-            },indent=2),encoding='utf-8')
+            }
+            try: self.path.with_suffix('.bitstream.json').write_text(json.dumps(report,indent=2),encoding='utf-8')
+            except Exception as exc: self.error=self.error or f'Manifest write failed: {exc}'
 
     def close(self,timeout=15):
-        if self.closed: return
         self.closed=True
         self.stop_event.set()
         self.thread.join(timeout)

@@ -48,3 +48,5 @@ The external iPhone video remains manually recorded. Use the large `/sync` scree
 or a common visible card/flash captured by both original recordings. Software
 countdown timestamps alone do not establish exposure-time synchronization. Keep
 the external video and synchronization measurements with the session privately.
+
+Native camera recording now has its own every-frame annotation queue and timestamped decision timeline. Slow control does not reduce CSV/overlay FPS. Frames without a new decision explicitly retain valid prior requests and predicted evidence. Controlled H.264/HEVC shutdown drains decoder reorder buffers; tests compare exact source/CSV frame counts. Manifest/disk errors propagate as recording faults.

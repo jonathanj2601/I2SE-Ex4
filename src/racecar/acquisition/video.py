@@ -64,6 +64,8 @@ class VideoReader:
         self.stream = None
         self.info: dict = {}
         self.packet_sink = packet_sink
+        self.frame_sink = None
+        self.stop_requested = None
 
     def __enter__(self):
         options = {"rtsp_transport": self.transport} if self.is_network else {}
@@ -94,10 +96,19 @@ class VideoReader:
         if self.container is None:
             raise RuntimeError("Use VideoReader as a context manager")
         def decode_packets():
+            stopped=False
             for packet in self.container.demux(self.stream):
-                if self.packet_sink is not None and packet.size:
-                    self.packet_sink(packet)
+                if self.stop_requested is not None and self.stop_requested.is_set():
+                    stopped=True;break
+                sink=self.packet_sink
+                if sink is not None and packet.size:
+                    sink(packet)
                 yield from packet.decode()
+                if self.stop_requested is not None and self.stop_requested.is_set():
+                    stopped=True;break
+            if stopped:
+                try: yield from self.stream.codec_context.decode(None)
+                except av.error.EOFError: pass
         decoder = iter(decode_packets())
         frame_id = 0
         while True:
