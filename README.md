@@ -13,8 +13,11 @@ starter protocol values remain unverified on this particular vehicle.
 
 Development has started. The foundation includes shared command/timestamp contracts,
 an environment diagnostic, dependency declarations, tests and engineering documents.
-Camera verification, perception, autonomous control, simulation, recording and the
-mobile dashboard are **under development**, not validated capabilities yet.
+The offline environment and timestamp-preserving video reader are locally verified.
+A standalone camera-only diagnostic is implemented in the working tree and is
+proposed as a separate milestone commit; see [camera instructions](docs/CAMERA.md).
+Perception, autonomous control, simulation, recording and the mobile dashboard
+remain **under development**, not validated capabilities yet.
 No physical camera connection, motor test or autonomous race has been performed.
 
 ## Intended operation
