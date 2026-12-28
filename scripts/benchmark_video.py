@@ -4,6 +4,7 @@ from datetime import datetime
 from pathlib import Path
 import argparse
 import json
+import hashlib
 import sys
 import time
 
@@ -28,7 +29,9 @@ def evaluate(path,output):
                 first_accepted=frame.stamp.frame_id
                 cv2.imwrite(str(output/(path.stem+'_first_accepted.jpg')),frame.image)
                 cv2.imwrite(str(output/(path.stem+'_first_semantic.png')),obs.semantic)
-    return {'source':str(path.relative_to(root)),'info':info,'frames':frames,
+    category='external' if path.stem.startswith('demo') else 'no-track' if path.stem=='20260629103348' else 'on-track'
+    return {'source':str(path.relative_to(root)),'category':category,'info':info,'frames':frames,
+            'vision_sha256':hashlib.sha256((root/'src/racecar/perception/vision.py').read_bytes()).hexdigest(),
             'states':dict(states),'first_measured_frame':first_accepted,
             'processing_p50_ms':float(np.percentile(latencies,50)),
             'processing_p95_ms':float(np.percentile(latencies,95)),
@@ -40,7 +43,7 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source',action='append',type=Path)
     args=parser.parse_args()
-    sources=args.source or sorted((root/'reference'/'fpv_set_3').glob('*.mp4'))+sorted((root/'reference'/'fpv_set_7').glob('*.mp4'))+[root/'reference'/'starter'/'my-car-control-master'/'video'/'20260629103348.mp4']
+    sources=args.source or sorted((root/'reference'/'fpv_set_3').glob('*.mp4'))+[root/'reference'/'fpv_set_7'/f'{i}.mp4' for i in range(4,9)]+[root/'reference'/'starter'/'my-car-control-master'/'video'/'20260629103348.mp4']
     output=root/'reports'/'sequential'/datetime.now().strftime('%Y%m%d_%H%M%S')
     output.mkdir(parents=True,exist_ok=False)
     results=[]

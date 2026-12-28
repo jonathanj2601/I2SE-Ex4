@@ -16,7 +16,7 @@ if __name__=='__main__':
     output.mkdir(parents=True,exist_ok=True)
     summaries=[]
     for directory in sorted((root/'reference'/'analysis'/'frames').iterdir()):
-        model=RoadPerception()
+        model=RoadPerception(acquisition_frames=1)  # Isolated bootstrap evidence only.
         frames=sorted(directory.glob('*.jpg'))
         results=[]; tiles=[]
         for i,path in enumerate(frames):

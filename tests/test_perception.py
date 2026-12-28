@@ -17,9 +17,15 @@ def road(style):
     return image
 
 
+def acquire(model,image):
+    for i in range(3):
+        result=model.process(image,frame_id=i,timestamp_s=i*.04)
+    return result
+
+
 @pytest.mark.parametrize("style",["white","pink","dark"])
 def test_same_surface_inside_and_outside_boundaries(style):
-    result = RoadPerception().process(road(style),timestamp_s=0)
+    result = acquire(RoadPerception(),road(style))
     assert result.state == "measured"
     assert result.confidence>.58
     assert len(result.center)>=3
@@ -35,14 +41,14 @@ def test_blank_image_is_unknown():
 
 def test_predictions_expire_instead_of_continuing_indefinitely():
     model=RoadPerception()
-    assert model.process(road("white"),timestamp_s=0).state=="measured"
+    assert acquire(model,road("white")).state=="measured"
     blank=np.full((360,640,3),128,np.uint8)
     assert model.process(blank,timestamp_s=1).state=="unknown"
 
 
 def test_short_dash_gap_uses_fresh_boundaries_but_inference_expires():
     model=RoadPerception()
-    assert model.process(road('white'),timestamp_s=0).state=='measured'
+    assert acquire(model,road('white')).state=='measured'
     gap=road('white')
     cv2.rectangle(gap,(300,190),(340,359),(235,235,235),-1)
     inferred=model.process(gap,timestamp_s=.1)
@@ -54,27 +60,76 @@ def test_short_dash_gap_uses_fresh_boundaries_but_inference_expires():
 def test_boundaries_alone_cannot_bootstrap_a_track():
     image=road('white')
     cv2.rectangle(image,(300,190),(340,359),(235,235,235),-1)
-    assert RoadPerception().process(image,timestamp_s=0).state=='unknown'
+    assert acquire(RoadPerception(),image).state=='unknown'
 
 
 def test_one_boundary_requires_recent_matching_dash_evidence():
     model=RoadPerception()
-    assert model.process(road('white'),timestamp_s=0).state=='measured'
+    assert acquire(model,road('white')).state=='measured'
     partial=road('white')
     partial[:,400:]=(235,235,235)
-    result=model.process(partial,timestamp_s=.05)
+    result=model.process(partial,timestamp_s=.13)
     assert result.state=='measured' and result.confidence<=.68
-    assert RoadPerception().process(partial,timestamp_s=0).state=='unknown'
+    assert acquire(RoadPerception(),partial).state=='unknown'
     model.reset()
-    assert model.process(partial,timestamp_s=.05).state=='unknown'
+    assert acquire(model,partial).state=='unknown'
 
 
 def test_single_edge_does_not_attach_to_a_distant_parallel_dash_chain():
     model=RoadPerception()
-    model.process(road('white'),timestamp_s=0)
+    acquire(model,road('white'))
     adjacent=road('white')
     adjacent[:,300:]=(235,235,235)
     for y in [210,235,265,300,340]:
         cv2.line(adjacent,(450,y),(450,y+10),(15,15,15),4)
-    result=model.process(adjacent,timestamp_s=.05)
+    result=model.process(adjacent,timestamp_s=.13)
     assert result.state!='measured'
+
+
+def test_distant_markings_do_not_acquire_without_near_field_evidence():
+    image=road('white')
+    cv2.rectangle(image,(300,275),(340,359),(235,235,235),-1)
+    assert acquire(RoadPerception(),image).state=='unknown'
+
+
+def test_corridor_rejects_off_vehicle_and_crossed_boundary_pairs():
+    center=[(.15,.6),(.15,.75),(.15,.9)]
+    left=[(.1,.6),(.1,.75),(.1,.9)]
+    right=[(.2,.6),(.2,.75),(.2,.9)]
+    assert not RoadPerception._corridor_supported(center,left,right)
+    assert not RoadPerception._corridor_supported(center,right,left)
+
+
+def test_weak_gradient_fragments_cannot_acquire_from_area_alone():
+    image=road('white')
+    image[np.all(image==(15,15,15),axis=2)]=(198,198,198)
+    assert acquire(RoadPerception(),image).state=='unknown'
+
+
+def test_acquisition_requires_several_consistent_fresh_frames():
+    model=RoadPerception()
+    assert model.process(road('white'),frame_id=0,timestamp_s=0).state=='unknown'
+    assert model.process(road('white'),frame_id=1,timestamp_s=.04).state=='unknown'
+    assert model.process(road('white'),frame_id=2,timestamp_s=.08).state=='measured'
+    model.reset()
+    for i in range(3):
+        assert model.process(road('white'),frame_id=i,timestamp_s=float(i)).state=='unknown'
+
+
+def test_transverse_decorations_do_not_become_a_dashed_centerline():
+    image=road('white')
+    image[:,300:340]=(235,235,235)
+    for y in [210,235,265,300,340]:
+        cv2.line(image,(308,y),(332,y),(15,15,15),3)
+    assert acquire(RoadPerception(),image).state=='unknown'
+
+
+@pytest.mark.parametrize('style',['white','pink','dark'])
+@pytest.mark.parametrize('gain',[.70,1.10])
+def test_illumination_changes_preserve_geometric_center(style,gain):
+    image=road(style).astype(np.float32)
+    gradient=np.linspace(.85,1.05,image.shape[1],dtype=np.float32)[None,:,None]
+    image=np.clip(image*gain*gradient,0,255).astype(np.uint8)
+    result=acquire(RoadPerception(),image)
+    assert result.state=='measured'
+    assert all(abs(x-.5)<.04 for x,y in result.center)
