@@ -26,6 +26,7 @@ class SimConfig:
     camera_fov: float = 105
     width: int = 640
     height: int = 360
+    stress: bool = False
 
     def __post_init__(self):
         if self.layout not in {"oval","hairpin","serpentine"} or self.style not in {"white","pink","dark"}:
@@ -95,6 +96,25 @@ class TrackWorld:
             for _ in range(40):
                 x=int(rng.integers(0,self.texture.shape[1]));y=int(rng.integers(0,self.texture.shape[0]))
                 if self.road_mask[y,x]==0: cv2.circle(self.texture,(x,y),8,(35,145,55),-1)
+        if cfg.stress:
+            for fraction in (.22,.62):
+                index=min(len(self.path)-2,int(np.searchsorted(self.cumulative,fraction*self.length)))
+                p,t,n=self.path[index],tangent[index],normal[index]
+                for offset in (-.065,.065):
+                    arrow=np.array([p-.025*t+(offset-.025)*n,p+.025*t+offset*n,p-.025*t+(offset+.025)*n])
+                    cv2.polylines(self.texture,[self.pixels(arrow)],False,(105,105,105),3,cv2.LINE_AA)
+            index=int(len(self.path)*.8);p,t,n=self.path[index],tangent[index],normal[index]
+            square=cfg.lane_width/8
+            for row in range(2):
+                for column in range(8):
+                    a=p+(row-1)*square*t+(column-4)*square*n
+                    polygon=np.array([a,a+square*t,a+square*(t+n),a+square*n])
+                    cv2.fillConvexPoly(self.texture,self.pixels(polygon),(235,235,235) if (row+column)%2 else (12,12,12))
+            for fraction in (.35,.58):
+                yy=round(fraction*self.texture.shape[0])
+                self.texture[max(0,yy-2):yy+2]=(self.texture[max(0,yy-2):yy+2].astype(float)*.65).astype(np.uint8)
+            illumination=np.linspace(.65,1.12,self.texture.shape[1])[None,:,None]
+            self.texture=np.clip(self.texture*illumination,0,255).astype(np.uint8)
         self._camera_rays()
         self.reset()
 
@@ -133,6 +153,10 @@ class TrackWorld:
         self.applied=(0.,0.)
         self.progress=self.previous_s=0.
         self.laps=self.off_track_events=0
+        self.valid_laps=0
+        self.lap_times_s=[]
+        self.last_lap_time=0.
+        self.current_lap_invalid=False
         self.off_track=False
         self.trajectory=[self.position.copy()]
 
@@ -180,15 +204,28 @@ class TrackWorld:
         c,ss=math.cos(self.yaw),math.sin(self.yaw)
         corners=[self.position+np.array([c*x-ss*y,ss*x+c*y])
                  for x in (-cfg.car_length/2,cfg.car_length/2) for y in (-cfg.car_width/2,cfg.car_width/2)]
-        outside=any(self._nearest(p)[0]>cfg.lane_width/2 for p in corners)
+        footprint=self.pixels(np.array(corners))[[0,1,3,2]]
+        x,y,w,h=cv2.boundingRect(footprint)
+        outside=x<0 or y<0 or x+w>self.road_mask.shape[1] or y+h>self.road_mask.shape[0]
+        if not outside:
+            mask=np.zeros((h,w),np.uint8)
+            cv2.fillConvexPoly(mask,footprint-np.array([x,y]),1)
+            outside=bool(np.any((mask>0)&(self.road_mask[y:y+h,x:x+w]<128)))
         if outside and not self.off_track: self.off_track_events+=1
         self.off_track=outside
-        if not outside: self.laps=max(self.laps,int(self.progress/self.length))
+        self.current_lap_invalid|=outside
+        completed=max(self.laps,int(self.progress/self.length))
+        if completed>self.laps:
+            lap_time=self.time-self.last_lap_time
+            if not self.current_lap_invalid:
+                self.valid_laps+=1;self.lap_times_s.append(lap_time)
+            self.laps=completed;self.last_lap_time=self.time
+            self.current_lap_invalid=outside
         self.trajectory.append(self.position.copy())
 
     def evaluation(self):
         distance,_=self._nearest(self.position)
-        return {'time_s':self.time,'laps':self.laps,'off_track':self.off_track,
+        return {'time_s':self.time,'laps':self.laps,'valid_laps':self.valid_laps,'off_track':self.off_track,
                 'off_track_events':self.off_track_events,'center_error_m':distance,
                 'progress_m':self.progress,'track_length_m':self.length,'speed_m_s':self.speed}
 

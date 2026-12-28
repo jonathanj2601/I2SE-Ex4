@@ -33,3 +33,25 @@ def test_tracks_are_closed_and_start_inside(layout):
     assert world.length>3
     assert world.evaluation()['off_track_events']==0
     assert np.max(world.lengths)<.1
+
+
+def test_benchmark_metrics_are_json_serializable():
+    import importlib.util
+    import json
+    from pathlib import Path
+    path=Path(__file__).resolve().parents[1]/'scripts/benchmark_simulation.py'
+    spec=importlib.util.spec_from_file_location('benchmark',path)
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    report,_,_=module.trial(SimConfig(width=320,height=180),duration=.15)
+    json.dumps(report)
+    assert report['performance']['human_interventions']==0
+    assert report['configuration']['camera_delay']==.05
+
+
+@pytest.mark.parametrize('style',['white','pink','dark'])
+def test_visual_stress_changes_appearance_without_changing_navigation_geometry(style):
+    plain=TrackWorld(SimConfig(style=style))
+    stress=TrackWorld(SimConfig(style=style,stress=True))
+    np.testing.assert_array_equal(plain.path,stress.path)
+    assert not np.array_equal(plain.texture,stress.texture)
+    assert not np.array_equal(plain.camera(),stress.camera())

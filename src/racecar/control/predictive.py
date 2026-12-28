@@ -154,8 +154,12 @@ class PredictiveController:
         throttle = cfg.max_throttle*(1-.75*bend)*min(1,observation.confidence)
         throttle = max(cfg.min_throttle,throttle)
         if desired_speed is not None:
-            throttle=min(cfg.max_throttle,desired_speed/cfg.max_speed_mps)
-            if self.model_speed>desired_speed+.03: throttle=0.
+            acceleration=float(np.clip((desired_speed-self.model_speed)/.20,
+                                       -cfg.braking_mps2,cfg.acceleration_mps2))
+            throttle=float(np.clip((self.model_speed+cfg.response_tau_s*acceleration)/cfg.max_speed_mps,
+                                   0,cfg.max_throttle))
+            if stopping_distance>envelope.visible_distance_m-.03 and self.model_speed>desired_speed:
+                throttle=0.
         if observation.state=="inferred":
             # Metric mode already limits uncertainty, curvature and stopping
             # distance. The uncalibrated image baseline keeps its cautious cap.
