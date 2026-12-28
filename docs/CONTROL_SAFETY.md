@@ -18,9 +18,12 @@ emergency stop and shutdown. Faults latch even during cleanup. Clearing a fault 
 rearming are separate operator actions. Its independent thread is a baseline;
 production physical supervision still requires process isolation and verification.
 
-Eleven tests exercise direction, curvature-dependent speed, parameter validation,
+Sixteen tests exercise direction, curvature-dependent speed, parameter validation,
 packet layout, arming, expiry, stale timestamps and failed sends. Packet encoding
 is pure computation with no I/O. No physical UDP sender is included in this milestone.
+
+Predictive metric speed planning adds separate stopping-distance and upcoming-curve
+tests. Its model assumptions and baseline comparison are described in RACING.md.
 Packet offsets and neutral values remain starter-derived claims. No physical
 steering, throttle, neutral or firmware watchdog has been verified.
 

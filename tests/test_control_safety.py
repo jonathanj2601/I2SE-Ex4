@@ -99,3 +99,16 @@ def test_race_deadline_and_communication_failure():
 def test_parameter_and_calibration_validation():
     with pytest.raises(ValueError): ControllerConfig(max_throttle=math.nan)
     with pytest.raises(ValueError): PredictiveController(image_to_ground=[[0]*3]*3)
+
+
+@pytest.mark.parametrize('confidence',[math.nan,math.inf,-.1,1.1])
+def test_invalid_confidence_never_produces_motion(confidence):
+    plan=PredictiveController().plan(observation(confidence=confidence),1)
+    assert plan.command.throttle==0
+
+
+def test_degenerate_or_out_of_frame_path_stops():
+    for points in [[(.5,.8)]*3,[(.5,.9),(.6,.75),(1.2,.6)]]:
+        obs=observation();obs.center=points
+        plan=PredictiveController().plan(obs,1)
+        assert plan.command.throttle==0
