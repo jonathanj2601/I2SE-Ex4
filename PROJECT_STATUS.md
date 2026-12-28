@@ -1,62 +1,76 @@
 # Project status
 
-Updated: 28 December 2026. Workspace: C:\University\I2SE-Ex4.
-Branch: main. Origin: https://github.com/jonathanj2601/I2SE-Ex4.git.
+Updated 28 December 2026 after the integrated camera failure investigation.
+Workspace C:\University\I2SE-Ex4; branch main; origin https://github.com/jonathanj2601/I2SE-Ex4.git.
 
-## Completed and committed
+## Current objective
 
-- 845d221, 6d5a127, aef334d and camera fix 498241d individually approved and pushed.
-- Reference/photos, local profiles, venv, wheels, recordings and reports ignored;
-  no private material tracked. Original reference material preserved.
-- Python 3.13.5 venv; 26 hash-locked distributions and offline wheels verified.
-- Timestamp-preserving H.264/HEVC acquisition, network opt-in and camera-only tool.
-- Camera fix: MJPEG, continuous default, stop reasons and CMD without PowerShell.
+There is no competitive race tonight. Complete reliable autonomous assignment laps
+within 60 seconds and record the required FPV/annotated/CSV plus external iPhone
+video. Priorities: reliable camera integration, track detection, verified stopping,
+then stable driving. No additional racing optimization or feature expansion.
 
-## Actual validation
+## Latest camera findings and fix
 
-- Full suite: 53 tests passed plus six subtests; one upstream TestClient deprecation.
-- Imports, pip check, offline resolver and synthetic H.264/HEVC/VFR tests passed.
-- Eleven private videos decoded end to end. Full sequential perception evaluation
-  of the eight track FPV sources and no-track negative is running.
-- Owner-operated camera: H.264, 1280x720, 1491 frames, 24.997 source-PTS FPS,
-  zero interruptions. The old configured 60-second timeout ended that test.
-- Generated localhost MJPEG delivered about 21.6 FPS. Physical browser smoothness,
-  Stop and operation beyond one minute require an owner-operated retest.
-- Nine synthetic 60-second trials: a valid lap in each oval appearance (white
-  38.15 s, pink 38.75 s, dark 57.25 s), zero off-track events. Other six cases stopped
-  without a lap. Subsequent sharp-turn fixes remain under evaluation.
+- Owner's standalone report camera_20261228_183955_d498b6af: first decoded frame
+  has no PTS, followed by a healthy stream; 1429 total frames, about 25 FPS and
+  zero interruptions. The integrated code previously rejected that first frame.
+- Untimed startup now stays visible without entering perception/CSV or inventing
+  source timestamps. Cadence stability requires eight valid increasing timestamps.
+- Preview/disarmed startup tolerates waiting for decode; opening/read budgets are
+  10/5 seconds. Armed driving retains 200 ms frame deadline, expiring commands,
+  independent actuator supervision, fault latch and no automatic reconnect/resume.
+- Native timeout messages identify opening versus decoding. One older standalone
+  report also has a timeout after 1075 frames, so actual connection reliability
+  remains a physical retest gate, not a proven software-only fault.
+- Recording waits for a timed keyframe and explicitly reports untimed startup
+  exclusions. Missing timing inside an active segment remains an error.
+- Exact Hebrew retest steps: docs/CAMERA_RETEST_HE.md. No motor flags required.
 
-## Working tree implementation, not yet committed
+## Validation
 
-- Dual-polarity dashed chains, fragmented boundaries, semantic view, bounded
-  inference and temporal/single-edge support. Nine synthetic perception tests.
-- Predictive control, calibrated pure pursuit, packet encoder and mock safety
-  supervisor. Eleven control/safety tests; no physical sender.
-- Three-layout/three-style procedural FPV simulator with delays, evaluator-only
-  truth and seven tests. No physical fidelity or universal lap success claimed.
-- Bounded asynchronous decoded-pixel-lossless original, annotated MP4, exact
-  time,frame,wheel,speed CSV, manifests and source-failure finalization.
-- Local dashboard for simulation/replay, semantic views, countdown, recording
-  history and stop. Physical racing remains locked.
+- Complete suite after camera fix: 119 passed plus six subtests in 26.61 seconds.
+  One additional armed frame-gap regression added afterward passed independently.
+  One non-failing upstream Starlette/httpx deprecation remains.
+- Coverage includes delayed first decoded frame, untimed startup, duplicate PTS,
+  native-rate recording with explicitly excluded untimed prefix, complete web
+  camera-preview lifecycle, and strict missing-PTS/frame-gap stops when armed.
+- All new tests use local media/fake readers and journal actuators: no car sockets.
+- Owner's real standalone camera preview works. Integrated fix has NOT yet been
+  physically retested; software tests do not establish physical driving readiness.
+
+## Existing implementation preserved
+
+Offline Windows launchers and locked dependencies; geometric dual-polarity track
+perception/semantic diagnostics; predictive steering/adaptive speed; guarded UDP
+transport and independent supervision; private calibration tools; local dashboard,
+recording controls, original packet copy, annotated native-rate video and CSV;
+simulation/benchmarks; assignment/Q&A audit, architecture, README and AI disclosure.
+Some tight/decorated synthetic tracks still stop without completing laps. Simulated
+lap results are not physical evidence. No assistant motor commands were issued.
 
 ## Exact next steps
 
-1. Approve perception and control/safety commits separately. Later approve simulator,
-   recording and dashboard commits with exact file lists. Each push needs approval.
-2. Finish sequential metrics, inspect failures and label geometric targets; improve
-   sharp-turn/distractor handling without accepting no-track scenes.
-3. Complete encoded-stream recording, recording controls, visible iPhone/FPV sync
-   and queue/deadline fault tests. Preserve native resolution and source timing.
-4. Complete calibration, process-isolated supervision/transport and integrated
-   physical modes. Mock-test failures before requesting any physical motion.
-5. Owner verifies camera retest, lens/pose calibration, secured-wheel steering,
-   neutral, emergency stop and link-loss behavior. All assistant hardware access
-   and motor commands require explicit authorization.
-6. Verify offline iPhone USB dashboard access, offline restart and restore. No network
-   or firewall changes without approval.
-7. Finish held-out benchmarks, actual races and external iPhone video, traceability,
-   demonstration guide and honest submission conclusions.
+1. Owner runs integrated camera preview for 180 seconds with recording OFF, then
+   a 60-second preview with recording ON; verify artifacts using verify-recording.
+   Close the standalone client first. Use docs/CAMERA_RETEST_HE.md.
+2. Review real annotated/semantic views on the actual track. Fix measured perception
+   failures before motion; do not infer success from synthetic appearance alone.
+3. With separate explicit motor approval and secured wheels, verify neutral,
+   steering direction/range, throttle/deadband, emergency stop, watchdog/WiFi loss
+   and camera orientation. Save observed results; never bypass profile checks.
+4. Verify floor stopping, then short low-limit supervised autonomous runs. Aim for
+   reliable contained laps, not speed records. See docs/FINALS_HE.md.
+5. Record original FPV, overlay, CSV and manual external iPhone video with a shared
+   visible event. Verify artifacts and document actual results before submission.
+6. iPhone USB/offline dashboard reachability remains physically unverified. Laptop
+   use plus manual external filming is available; smartphone acceptance is separate.
 
-Physical driving and firmware watchdog remain untested. Synthetic laps are not
-physical evidence. All motion needs approval and deliberate arming; faults and
-reconnection must never resume a race automatically.
+## Git and privacy
+
+Routine staging/commits/normal pushes are owner-authorized, subject to platform
+permission prompts. Previous finishing Git operation was rejected and left a staged
+dashboard milestone plus unstaged work; preserve it and finish focused milestones.
+Actual commit/push outcome is reported at handoff and available in git log/status.
+Reference, images, recordings, profiles, credentials, wheels and reports remain
+private/ignored. No force pushes, destructive Git changes or system security changes.

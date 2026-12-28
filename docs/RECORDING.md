@@ -50,3 +50,11 @@ countdown timestamps alone do not establish exposure-time synchronization. Keep
 the external video and synchronization measurements with the session privately.
 
 Native camera recording now has its own every-frame annotation queue and timestamped decision timeline. Slow control does not reduce CSV/overlay FPS. Frames without a new decision explicitly retain valid prior requests and predicted evidence. Controlled H.264/HEVC shutdown drains decoder reorder buffers; tests compare exact source/CSV frame counts. Manifest/disk errors propagate as recording faults.
+
+RTSP can supply an untimed startup prefix. The encoded recorder waits for a timed
+keyframe and reports skipped_untimed_startup_packets; the annotation branch reports
+untimed_startup_frames_excluded in session metadata. It never invents source PTS.
+An original decoded prefix may consequently have extra frames; inspect verifier
+warnings and the explicit counters. Timing loss inside an established segment
+remains an error. All timed frames inside a valid segment retain the existing
+native-rate recording path.

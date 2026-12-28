@@ -128,7 +128,8 @@ async function poll() {
     motionEnabled = Boolean(state.motion_enabled);
     recording = Boolean(state.recording);
     $('clearFault').hidden = !state.fault_latched;
-    $('state').textContent = (state.mode ? state.mode + ' · ' : '') + state.safety_state;
+    $('state').textContent = (state.mode ? state.mode + ' · ' : '') + state.safety_state +
+      (state.camera_waiting ? ' · waiting for camera' : '');
     $('timer').textContent = (state.elapsed_s || 0).toFixed(1) + 's';
     $('laps').textContent = state.laps || 0;
     $('confidence').textContent = state.confidence == null ? '—' : Math.round(100 * state.confidence) + '%';
@@ -139,8 +140,8 @@ async function poll() {
     $('observation').textContent = state.observation || 'No observations';
     $('offtrack').textContent = (state.off_track_events || 0) + ' off-track events';
     $('countdown').textContent = state.stage === 'countdown' ? state.countdown : '';
-    $('error').textContent = state.error || '';
-    busy = ['starting', 'countdown', 'running', 'stopping', 'finalizing'].includes(state.stage);
+    $('error').textContent = state.error || state.timestamp_warning || '';
+    busy = ['starting', 'opening', 'countdown', 'running', 'stopping', 'finalizing'].includes(state.stage);
     $('toggleRecording').disabled = !['running', 'countdown'].includes(state.stage);
     $('toggleRecording').textContent = recording ? 'Stop recording' : 'Start recording';
     modeChanged();

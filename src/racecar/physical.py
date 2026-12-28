@@ -43,10 +43,12 @@ class CameraRun:
         timeline=DecisionTimeline()
         recordings=None
         vision=RoadPerception(image_to_ground=self.controller.homography);last_id=-1;previous_pts=None;skipped=0;frames=0
+        missing_pts=nonincreasing_pts=0
         try:
             if self.actuator_factory:
                 self.actuator=self.actuator_factory();self.actuator.start()
             if stop_event.is_set(): return
+            self.on_status(stage='opening',camera_waiting=True)
             capture.start(paused=True)
             recordings=RecordingCoordinator(self.recording_root,self.reader,timeline=timeline,frame_transform=self.prepare_image)
             if record_requested(): recordings.start({'mode':'physical-race' if self.actuator_factory else 'camera-preview',
@@ -57,17 +59,50 @@ class CameraRun:
             countdown_until=time.monotonic()+max(0,countdown)
             session_started=time.monotonic()
             race_started=None;first_pts=None;unknown_since=None
+            last_frame_at=time.monotonic()
             while not stop_event.is_set():
                 if record_requested() and not recordings.active:
                     recordings.start({'mode':'camera','source':dict(self.reader.info)})
                 elif not record_requested() and recordings.active: recordings.stop()
-                frame=capture.get(last_id,.20)
+                try:
+                    frame=capture.get(last_id,.20)
+                except TimeoutError:
+                    # Opening RTSP/probing and receipt of the first decoded frame
+                    # are separate operations. A preview has no motor deadline;
+                    # an armed run still fails immediately at the 200 ms limit.
+                    if self.actuator_factory and race_started is not None:
+                        raise
+                    if time.monotonic()-last_frame_at>self.reader.read_timeout+1:
+                        raise TimeoutError('No decoded camera frames within the camera read deadline') from None
+                    self.on_status(camera_waiting=True)
+                    if not self.actuator_factory and time.monotonic()-session_started>=duration: break
+                    continue
                 stamp=frame.stamp
-                if stamp.pts_s is None or previous_pts is not None and stamp.pts_s<=previous_pts:
-                    raise RuntimeError('Missing or discontinuous source timestamps')
-                previous_pts=stamp.pts_s
+                last_frame_at=time.monotonic()
                 skipped+=max(0,stamp.frame_id-last_id-1) if last_id>=0 else 0
                 last_id=stamp.frame_id;frames+=1
+                bad_pts=stamp.pts_s is None or previous_pts is not None and stamp.pts_s<=previous_pts
+                if bad_pts:
+                    missing_pts+=int(stamp.pts_s is None)
+                    nonincreasing_pts+=int(stamp.pts_s is not None)
+                    if self.actuator_factory and race_started is not None:
+                        raise RuntimeError('Missing or discontinuous source timestamps during armed driving')
+                    # Real camera diagnostics show an untimed first frame. Do
+                    # not invent source timestamps or pass it to perception/CSV.
+                    # Preview remains visible; driving stays disarmed until a
+                    # new stable timed sequence has actually been observed.
+                    vision.reset()
+                    previous_pts=None
+                    self.on_images({'original':frame.image,'overlay':frame.image,'semantic':None})
+                    self.on_status(camera_waiting=True,frames=frames,source_pts_s=stamp.pts_s,
+                        source_missing_pts=missing_pts,source_nonincreasing_pts=nonincreasing_pts,
+                        timestamp_warning='Untimed/nonincreasing frame excluded from perception and recording',
+                        safety_state='disarmed')
+                    if not self.actuator_factory and time.monotonic()-session_started>=duration: break
+                    if self.actuator_factory and time.monotonic()-session_started>max(10,countdown+5):
+                        raise TimeoutError('Preflight did not obtain valid source timestamps')
+                    continue
+                previous_pts=stamp.pts_s
                 if first_pts is None: first_pts=stamp.pts_s
                 now_ns=time.monotonic_ns()
                 if now_ns-stamp.received_ns>200_000_000:
@@ -124,6 +159,9 @@ class CameraRun:
                     safety_state=self.actuator.snapshot()['state'] if self.actuator else 'disarmed',
                     frame_age_ms=(time.monotonic_ns()-stamp.received_ns)/1e6,
                     source_cadence_ratio=capture.cadence_ratio,
+                    camera_waiting=False,source_pts_s=stamp.pts_s,
+                    source_missing_pts=missing_pts,source_nonincreasing_pts=nonincreasing_pts,
+                    timestamp_warning=None,
                     decoded_frames=capture.decoded_frames,skipped_control_frames=skipped,**recordings.snapshot())
                 if active and elapsed>=duration: break
                 if not self.actuator_factory and time.monotonic()-session_started>=duration: break

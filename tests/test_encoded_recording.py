@@ -90,3 +90,19 @@ def test_non_reordered_h264_can_derive_missing_dts_without_reencoding(tmp_path):
     assert [p[0] for p in packets(output)]==[p[0] for p in packets(path)]
     report=json.loads(output.with_suffix('.bitstream.json').read_text())
     assert report['dts_derived_from_pts_without_b_frames']==5
+
+
+def test_untimed_startup_packet_waits_for_timed_keyframe_but_midsegment_fails(tmp_path):
+    path=make_video(tmp_path/'input.mp4',count=5)
+    output=tmp_path/'original.mp4'
+    with VideoReader(str(path)) as source:
+        with EncodedRecorder(output,source.stream) as recorder:
+            recorder.submit(av.Packet(b'untimed startup'))
+            assert not recorder.started and recorder.skipped_untimed_startup==1
+            for packet in source.container.demux(source.stream):
+                if packet.size: recorder.submit(packet)
+            with pytest.raises(ValueError,match='inside the recording segment'):
+                recorder.submit(av.Packet(b'untimed midsegment'))
+    assert len(packets(output))==5
+    report=json.loads(output.with_suffix('.bitstream.json').read_text())
+    assert report['skipped_untimed_startup_packets']==1

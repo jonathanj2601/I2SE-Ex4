@@ -139,3 +139,27 @@ def test_physical_pipeline_fault_latches_with_local_video_and_journal_only(tmp_p
         assert client.post('/api/clear-fault',json={'confirmed':True}).status_code==200
         rows=[json.loads(line) for line in journal.read_text().splitlines()]
         assert any(row['throttle']>0 for row in rows) and rows[-1]['throttle']==0
+
+
+def test_integrated_live_preview_with_untimed_first_frame_and_delayed_decode(tmp_path,monkeypatch):
+    import racecar.runtime as runtime_module
+    from test_camera_run import LiveCameraFixture
+    calls=[]
+    def fixture_reader(source,**options):
+        calls.append((source,options))
+        return LiveCameraFixture(initial_delay=.35)
+    monkeypatch.setattr(runtime_module,'VideoReader',fixture_reader)
+    with TestClient(create_app(tmp_path,camera_source='rtsp://192.0.2.1/live',allow_network=True)) as client:
+        response=client.post('/api/start',json={'mode':'camera-preview','duration':1.2,'countdown':0,'record':False})
+        assert response.status_code==200
+        deadline=time.monotonic()+5
+        while time.monotonic()<deadline:
+            state=client.get('/api/status').json()
+            if state['stage'] in {'finished','fault'}: break
+            time.sleep(.025)
+        assert state['stage']=='finished',state
+        assert state['source_missing_pts']==1 and state['frames']>=10
+        assert state['speed']==0 and not state['motion_enabled']
+        assert client.get('/api/frame/overlay').status_code==200
+        assert client.get('/api/history').json()==[]
+    assert calls==[('rtsp://192.0.2.1/live',{'allow_network':True,'open_timeout':10.,'read_timeout':5.})]

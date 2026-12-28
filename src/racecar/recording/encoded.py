@@ -43,6 +43,7 @@ class EncodedRecorder:
         self.closed=False
         self.error=None
         self.accepted=self.written=self.skipped_until_keyframe=0
+        self.skipped_untimed_startup=0
         self.started=False
         self.derived_dts_packets=0
         self.start_source_pts_s=None
@@ -58,7 +59,11 @@ class EncodedRecorder:
             raise RuntimeError(f'Encoded recording unavailable: {self.error or "closed"}')
         if not packet.size:
             return
-        if packet.pts is None: raise ValueError('Encoded video packet is missing presentation timing')
+        if packet.pts is None:
+            if not self.started:
+                self.skipped_untimed_startup+=1
+                return  # Wait for a timed keyframe; never synthesize source PTS.
+            raise ValueError('Encoded video packet is missing presentation timing inside the recording segment')
         dts=packet.dts
         if dts is None:
             if self.template.codec_context.name=='h264' and not self.template.codec_context.has_b_frames:
@@ -118,6 +123,7 @@ class EncodedRecorder:
             report={
                 'accepted_packets':self.accepted,'written_packets':self.written,
                 'skipped_before_keyframe':self.skipped_until_keyframe,
+                'skipped_untimed_startup_packets':self.skipped_untimed_startup,
                 'first_source_pts_s':self.first_pts,'last_source_pts_s':self.last_pts,
                 'source_time_base':self.time_base,'error':self.error,
                 'dts_derived_from_pts_without_b_frames':self.derived_dts_packets,

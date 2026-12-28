@@ -54,12 +54,20 @@ class AlignedFrameRecorder:
         self.session,self.encoded,self.timeline=session,encoded,timeline
         self.image_transform=image_transform or (lambda image:image)
         self.queue=Queue(maxsize=queue_size);self.stop=threading.Event();self.error=None
+        self.has_timed_frame=False
         self.thread=threading.Thread(target=self._write,name='native-frame-annotations',daemon=True)
         self.thread.start()
 
     def submit(self,frame):
         if self.error: raise RuntimeError(self.error)
+        if frame.stamp.pts_s is None:
+            if not self.has_timed_frame:
+                metadata=self.session.metadata
+                metadata['untimed_startup_frames_excluded']=metadata.get('untimed_startup_frames_excluded',0)+1
+                return  # No source time exists for this explicitly reported startup prefix.
+            raise ValueError('A frame inside the recording segment has no source timestamp')
         if self.encoded and (not self.encoded.started or frame.stamp.pts_s<self.encoded.start_source_pts_s): return
+        self.has_timed_frame=True
         try: self.queue.put_nowait(frame)
         except Full:
             self.error=self.session.error='Native annotation queue full; original-FPS recording cannot continue'

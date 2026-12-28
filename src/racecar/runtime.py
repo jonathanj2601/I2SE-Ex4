@@ -185,7 +185,11 @@ class RuntimeService:
                     operator_present=self.operator_present,arm_ack=request['arm_ack'],
                     race_duration_s=min(60,request.get('duration',60)))
             self.supervisor=None
-            reader=VideoReader(self.camera_source,allow_network=self.allow_network)
+            # Keep TCP/single-thread decode identical to the working standalone
+            # diagnostic. Allow RTSP setup/jitter more time without relaxing the
+            # independent 200 ms armed-frame/actuator freshness deadlines.
+            reader=VideoReader(self.camera_source,allow_network=self.allow_network,
+                               open_timeout=10.0,read_timeout=5.0)
             self.camera_run=CameraRun(reader,controller,self.root/'recordings',actuator_factory=actuator_factory,
                 undistorter=undistorter,on_status=self._update,on_images=self._preview,on_sync=self._sync,
                 rotation=profile.get('rotation',0) if physical else 0)

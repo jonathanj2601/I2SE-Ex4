@@ -105,3 +105,127 @@ def test_hevc_controlled_stop_drains_reordered_frames_into_csv(tmp_path):
     result=verify_session(session)
     assert result['valid'],result
     assert result['frames']==result['original_frames'],result
+
+class LiveCameraFixture:
+    """No sockets: reproduce the owner's untimed RTSP startup and delayed decode."""
+    is_network=True
+    open_timeout=.5
+    read_timeout=.5
+    frame_sink=None
+    packet_sink=None
+    info={'codec':'h264'}
+
+    def __init__(self,*,initial_delay=0,late_missing=False,duplicate=False):
+        self.initial_delay=initial_delay
+        self.late_missing=late_missing
+        self.duplicate=duplicate
+
+    def __enter__(self): return self
+    def __exit__(self,*_): pass
+
+    def __iter__(self):
+        from racecar.acquisition.video import DecodedFrame
+        from racecar.models import FrameStamp
+        time.sleep(self.initial_delay)
+        for i in range(100):
+            if self.stop_requested.is_set(): return
+            time.sleep(.04)
+            pts=None if i==0 or self.late_missing and i==24 else i*.04
+            if self.duplicate and i==14: pts=13*.04
+            yield DecodedFrame(road('white'),FrameStamp(i,pts,time.monotonic_ns()),0,0,.04)
+
+
+def test_live_preview_accepts_untimed_startup_and_slow_first_frame(tmp_path):
+    statuses=[]
+    runner=CameraRun(LiveCameraFixture(initial_delay=.35),PredictiveController(),tmp_path,
+                     on_status=lambda **s:statuses.append(s))
+    runner.run(threading.Event(),duration=1.1,countdown=0,record_requested=lambda:False)
+    assert runner.actuator is None
+    assert any(s.get('source_missing_pts')==1 for s in statuses)
+    assert any(s.get('stage')=='running' for s in statuses)
+    assert all(s.get('speed',0)==0 for s in statuses)
+    assert not list(tmp_path.iterdir())
+
+
+def test_preview_recovers_from_duplicate_pts_without_fabricating_times(tmp_path):
+    statuses=[]
+    runner=CameraRun(LiveCameraFixture(duplicate=True),PredictiveController(),tmp_path,
+                     on_status=lambda **s:statuses.append(s))
+    runner.run(threading.Event(),duration=1,countdown=0,record_requested=lambda:False)
+    assert any(s.get('source_nonincreasing_pts')==1 for s in statuses)
+    assert any(s.get('source_nonincreasing_pts')==1 and s.get('camera_waiting') is False for s in statuses)
+
+
+def test_armed_run_still_stops_on_missing_source_timestamp(tmp_path):
+    class JournalOnlyActuator:
+        state='disarmed'
+        closed=False
+        def start(self): pass
+        def arm(self,**_): self.state='running'
+        def submit(self,*_): pass
+        def snapshot(self): return {'state':self.state}
+        def stop(self): self.state='stopped'
+        def close(self): self.stop();self.closed=True
+    actuator=JournalOnlyActuator()
+    runner=CameraRun(LiveCameraFixture(late_missing=True),PredictiveController(),tmp_path,
+                     actuator_factory=lambda:actuator)
+    with pytest.raises(RuntimeError,match='timestamps during armed driving'):
+        runner.run(threading.Event(),duration=2,countdown=0,record_requested=lambda:False,arm_confirmed=True)
+    assert actuator.closed and actuator.state=='stopped'
+
+
+def test_cadence_loses_validity_on_missing_pts_and_recovers():
+    source=LiveCameraFixture(late_missing=True)
+    capture=LatestFrames(source)
+    capture.start()
+    stable=False;invalid=False;recovered=False;last=-1
+    try:
+        while last<34:
+            frame=capture.get(last,timeout=1)
+            last=frame.stamp.frame_id
+            if 10<=last<24: stable|=capture.timing_stable
+            if last==24: invalid=not capture.timing_stable
+            if last>=33: recovered|=capture.timing_stable
+    finally: capture.close()
+    assert stable and invalid and recovered
+
+
+def test_recording_reports_untimed_decoded_prefix_without_inventing_pts(tmp_path):
+    from racecar.models import FrameStamp
+    class UntimedFirstFrame(VideoReader):
+        def __iter__(self):
+            for frame in super().__iter__():
+                if frame.stamp.frame_id==0:
+                    frame.stamp=FrameStamp(0,None,frame.stamp.received_ns)
+                yield frame
+    path=road_video(tmp_path/'input.mp4',count=30)
+    runner=CameraRun(UntimedFirstFrame(str(path)),PredictiveController(),tmp_path/'recordings')
+    runner.run(threading.Event(),duration=.7,countdown=0)
+    session=next((tmp_path/'recordings').iterdir())
+    report=json.loads((session/'session.json').read_text())
+    assert report['metadata']['untimed_startup_frames_excluded']==1
+    diagnostics=[json.loads(line) for line in (session/'diagnostics.jsonl').read_text().splitlines()]
+    assert diagnostics and diagnostics[0]['frame']>0 and diagnostics[0]['source_pts_s']>0
+    assert verify_session(session)['valid']
+
+
+def test_armed_run_keeps_short_frame_gap_deadline(tmp_path):
+    class GappedCamera(LiveCameraFixture):
+        def __iter__(self):
+            for frame in super().__iter__():
+                if frame.stamp.frame_id==24: time.sleep(.4)
+                yield frame
+    class JournalOnlyActuator:
+        state='disarmed'
+        closed=False
+        def start(self): pass
+        def arm(self,**_): self.state='running'
+        def submit(self,*_): pass
+        def snapshot(self): return {'state':self.state}
+        def stop(self): self.state='stopped'
+        def close(self): self.stop();self.closed=True
+    actuator=JournalOnlyActuator()
+    runner=CameraRun(GappedCamera(),PredictiveController(),tmp_path,actuator_factory=lambda:actuator)
+    with pytest.raises(TimeoutError,match='fresh camera frame'):
+        runner.run(threading.Event(),duration=2,countdown=0,record_requested=lambda:False,arm_confirmed=True)
+    assert actuator.closed and actuator.state=='stopped'

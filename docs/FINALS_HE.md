@@ -118,3 +118,7 @@ run.cmd verify-recording recordings\SESSION_ID
 גישה מהאייפון דרך USB עדיין דורשת בדיקה אמיתית. היא אינה תנאי לצילום החיצוני:
 אפשר להפעיל את המרוץ מהמחשב בזמן שהאייפון מצלם. אין לשנות firewall או להתקין
 drivers ללא אישור נפרד. תהליך ההפעלה והנכסים המקומיים אינם צריכים אינטרנט.
+
+For an untimed first decoded frame or integrated RTSP timeout, follow
+[CAMERA_RETEST_HE.md](CAMERA_RETEST_HE.md) before any motor testing. The current
+priority is reliable assignment laps and recording, not competitive speed tuning.

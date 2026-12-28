@@ -13,6 +13,7 @@ class LatestFrames:
         self.reader.stop_requested=self.stop_event
         self.resume_event=threading.Event()
         self.latest=None;self.done=False;self.error=None
+        self.phase='opening'
         self.decoded_frames=0
         self.cadence_ratio=None;self.timing_stable=False
         self.arrivals=deque(maxlen=8)
@@ -31,6 +32,7 @@ class LatestFrames:
     def _capture(self):
         try:
             with self.reader:
+                self.phase='decoding'
                 self.ready.set()
                 self.resume_event.wait()
                 if self.stop_event.is_set(): return
@@ -45,7 +47,10 @@ class LatestFrames:
                         frame.stamp=FrameStamp(frame.stamp.frame_id,frame.stamp.pts_s,time.monotonic_ns())
                     with self.condition:
                         self.arrivals.append((frame.stamp.pts_s,frame.stamp.received_ns/1e9))
-                        if len(self.arrivals)==8 and all(p[0] is not None for p in self.arrivals):
+                        self.timing_stable=False
+                        self.cadence_ratio=None
+                        if (len(self.arrivals)==8 and all(p[0] is not None for p in self.arrivals)
+                                and all(b[0]>a[0] for a,b in zip(self.arrivals,list(self.arrivals)[1:]))):
                             source_span=self.arrivals[-1][0]-self.arrivals[0][0]
                             receive_span=self.arrivals[-1][1]-self.arrivals[0][1]
                             self.cadence_ratio=receive_span/source_span if source_span>0 else None
@@ -55,7 +60,7 @@ class LatestFrames:
                     frame_sink=self.reader.frame_sink
                     if frame_sink is not None: frame_sink(frame)
         except Exception as exc:
-            self.error=f'{type(exc).__name__}: {exc}'
+            self.error=f'{type(exc).__name__} during camera {self.phase}: {exc}'
         finally:
             with self.condition:
                 self.done=True;self.ready.set();self.condition.notify_all()

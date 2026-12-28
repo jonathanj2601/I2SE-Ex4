@@ -13,3 +13,12 @@ AI-generated changes receive the same functional, safety and test review as othe
 Private assignment documents, photos and videos are not included in this repository.
 Actual tests, benchmark reports and later changes will be recorded as work progresses.
 No test results, physical race results or Git history are generated speculatively.
+| 2026-12-28 | Codex implemented adaptive perception, synthetic closed-loop racing, speed/braking planning, offline calibration, process-isolated supervision, guarded transport, native-rate recording and the local web interface; reviewed original requirements and Q&A | 112 tests and six subtests passed; simulated results documented separately. All actuator tests used fake sockets/journals. No assistant connection or motor command to the real car. Owner still must verify controls, stopping, network and actual races. |
+
+On 28 December, Codex compared the owner's successful standalone camera report
+with integrated capture, identified the real untimed first frame and overly strict
+startup wait, and added targeted preview/recording regressions. Full suite: 119
+passed plus six subtests; an additional armed frame-gap regression passed separately.
+All assistant tests were local/fake; real integrated retesting remains owner-operated.
+The owner clarified that reliable assignment completion, rather than competitive
+speed, is now the objective. No new simulation optimization or physical motor work.
