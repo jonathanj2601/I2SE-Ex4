@@ -1,11 +1,12 @@
 # Project status
 
-Updated: 27 December 2026. Workspace: C:\University\I2SE-Ex4.
+Updated: 28 December 2026. Workspace: C:\University\I2SE-Ex4.
 Branch: main. Origin: https://github.com/jonathanj2601/I2SE-Ex4.git.
 
 ## Completed
 
-- Approved foundation commit: 845d221. No push has been performed by the assistant.
+- Approved commits 845d221, 6d5a127 and aef334d have been committed and pushed
+  with separate approvals. Remote main was verified at aef334d.
 - Entire reference directory, photos, venv, wheelhouse and generated reports ignored;
   no private files tracked. Original reference materials preserved.
 - Local Python 3.13.5 venv; 26 hash-locked distributions installed from wheelhouse.
@@ -23,33 +24,55 @@ Branch: main. Origin: https://github.com/jonathanj2601/I2SE-Ex4.git.
 - Actual synthetic H.264 and HEVC encode/decode and variable-PTS tests passed.
 - All eleven private reference videos decoded end to end. This is decoding evidence,
   not perception accuracy or physical-driving evidence.
-- Physical camera, steering, throttle, stopping and firmware watchdog: NOT tested.
+- Owner-operated physical camera report verified: H.264, 1280x720, 1491 frames,
+  about 24.997 source-PTS FPS, zero interruptions; the old 60-second timeout ended it.
+  Steering, throttle, stopping and firmware watchdog: NOT tested.
 - Windows restart and clean offline restore: pending.
 
-## Uncommitted perception experiment
+## Current uncommitted implementation
+
+- Camera fix: persistent MJPEG instead of 250ms JPEG polling, continuous default,
+  explicit stop reasons, separate HTTP-delivery counters and a Python-based CMD
+  launcher without PowerShell policy changes. Focused acquisition/video suite:
+  14 tests passed. Local generated MJPEG: about 21.6 delivered FPS. Physical browser
+  retest remains required; no assistant hardware connection was made.
+- Predictive image-space and calibrated pure-pursuit controllers; normalized packet
+  encoder; mock-actuator safety supervisor with expiry, latching, stop and fault tests.
+- Original procedural FPV simulator, vehicle/actuator/camera delays, three geometries
+  and three appearances, evaluator-only truth and overview trajectory.
+- Offline analysis/annotations; bounded asynchronous lossless decoded-source NUT,
+  overlay MP4, required four-column CSV, separate diagnostics and session manifest.
+  Lossless pixels, variable PTS and finalization after source failure tested.
+- Local responsive dashboard, simulation/replay, preview views, recording history,
+  countdown and stop. Physical race mode remains explicitly locked.
+- Full suite passed 45 tests before the latest four camera regressions were added.
+  Nine 60-second synthetic trials: one valid lap on dark oval; the other eight did
+  not complete a lap, generally stopping on lost visual evidence. Not racing-ready.
+
+## Perception limitations
 
 An image-only contrast/dashed-chain baseline and semantic diagnostics now exist.
 Five synthetic tests cover white/pink/dark same-color surfaces and unknown states.
-Sampled real-video validation exposed false positives on the no-track clip. Requiring
-boundary corroboration now rejects all 18 sampled no-track frames, but also rejects
-all 54 sampled decorated-dark-track frames. White-track measured coverage is 10–13
-of 18 samples per video. This is not labeled accuracy. The baseline is incomplete,
-not suitable for driving, and is excluded from the two currently proposed commits.
+Sampled validation exposed false positives on the no-track clip. Fragmented-boundary
+reconstruction and near-anchor checks now reject all 18 sampled no-track frames
+while accepting 6–9/18 samples per decorated-dark source and 7–14/18 per white-track
+source in the latest run. This is not labeled accuracy. The baseline is incomplete
+and not suitable for physical driving; sequential tracking still stalls simulations.
 Next: improve fragmented-boundary support without losing negative-case rejection,
 then label/measure geometry, inspect output and evaluate sequential tracking.
 
 ## Git next steps (explicit approval required)
 
-1. Commit offline environment/video decoding as one logical milestone.
-2. Commit camera-only diagnostic, its tests and operating instructions separately.
-3. First push proposed separately: existing approved foundation commit 845d221 only.
-   Additional commits require another explicit push approval.
+1. Camera-preview fix is the next proposed logical commit, after owner review.
+2. Perception, control/safety, simulator, and recording/dashboard remain distinct
+   subsequent commit milestones with tests and documentation, each requiring approval.
+3. Every new push requires separate explicit approval; no blanket Git authorization.
 4. Never stage reference, local profiles, wheels, recordings or generated reports.
 
 ## Exact implementation next steps
 
-1. Owner runs scripts\camera_preview.cmd after manually joining car WiFi; inspect
-   reports/camera_*/camera_report.json. Assistant does not connect to the car.
+1. Owner reruns scripts\camera_preview.cmd to verify MJPEG smoothness, browser Stop,
+   and operation beyond one minute. Assistant does not connect to the car.
 2. Implement adaptive marking/boundary perception, near/mid/far geometry, temporal
    continuity and measured/inferred/predicted/unknown semantic output.
 3. Evaluate all eight track FPV videos and the no-track negative; use external

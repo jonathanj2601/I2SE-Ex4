@@ -62,3 +62,47 @@ def test_camera_preview_http_is_local_and_reports_no_motion():
             assert client.get(base + "/frame.jpg").status_code == 404
     finally:
         preview.close()
+
+
+def test_mjpeg_delivers_continuously_instead_of_polling():
+    import importlib.util
+    path=Path(__file__).resolve().parents[1]/'scripts'/'benchmark_preview.py'
+    spec=importlib.util.spec_from_file_location('preview_benchmark',path)
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    result=module.measure(duration=.5,source_fps=20)
+    assert result['received_frames']>=6
+    assert result['local_delivery_fps']>8
+
+
+def test_preview_stop_button_signals_capture_stop():
+    import threading
+    import httpx
+    stop=threading.Event()
+    preview=PreviewServer(port=0,on_stop=stop.set);preview.start()
+    try:
+        response=httpx.post(f'http://127.0.0.1:{preview.server.server_port}/stop',trust_env=False)
+        assert response.status_code==202 and stop.is_set()
+    finally: preview.close()
+
+
+def test_continuous_mode_and_explicit_duration_have_distinct_stop_reasons(tmp_path):
+    source=make_video(tmp_path/'timing.mkv',count=400)
+    continuous=run_diagnostic(CameraConfig(str(source),max_frames=4),tmp_path/'continuous',serve=False)
+    assert continuous['configuration']['duration_s']==0
+    assert continuous['stop_reason']=='frame-limit'
+    timed=run_diagnostic(CameraConfig(str(source),duration_s=.01),tmp_path/'timed',serve=False)
+    assert timed['status']=='complete' and timed['stop_reason']=='duration-limit'
+    assert timed['frames']<400
+
+
+def test_windows_launcher_runs_without_powershell_or_network(tmp_path):
+    import os
+    root=Path(__file__).resolve().parents[1]
+    launcher=root/'scripts'/'camera_preview.cmd'
+    assert 'powershell' not in launcher.read_text().lower()
+    if os.name!='nt':
+        pytest.skip('Windows launcher regression')
+    result=subprocess.run(['cmd.exe','/d','/c',str(launcher)],input='\n\n',capture_output=True,
+                          text=True,cwd=tmp_path,timeout=10)
+    assert result.returncode==0,result.stderr
+    assert 'Cancelled; no connection opened.' in result.stdout

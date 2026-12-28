@@ -40,6 +40,13 @@ the manufacturer's live stream or latency.
 
 ## Physical progression
 
+Camera preview regression: continuous MJPEG delivery, browser Stop signaling,
+continuous-vs-explicit-duration stop reasons, and actual Windows CMD launch from a
+different directory without PowerShell. These use generated files/loopback HTTP only.
+The owner-saved physical report confirms a successful one-minute H.264 camera test;
+no physical motor test is implied. Synthetic local MJPEG delivered approximately
+21.6 FPS in a two-second run; actual browser/camera smoothness needs owner retesting.
+
 Camera only → elevated-wheel steering/throttle/stop with authorization → communication
 loss verification → low-speed floor tests → track calibration → autonomous races.
 The underside power switch and roof contacts are user-reported hardware observations.
