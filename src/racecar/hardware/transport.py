@@ -24,6 +24,9 @@ class ActuatorCalibration:
     throttle_limit: float=.15
     steering_deadband: int=0
     throttle_deadband: int=0
+    # Measured separately when the two sides differ; None uses steering_deadband.
+    steering_deadband_left: int|None=None
+    steering_deadband_right: int|None=None
 
     def __post_init__(self):
         for key in ('steering_left','steering_center','steering_right','throttle_neutral','throttle_forward'):
@@ -33,16 +36,25 @@ class ActuatorCalibration:
             raise ValueError('Steering center must lie between verified limits')
         if self.throttle_neutral==self.throttle_forward or not 0<self.throttle_limit<=1 or not 0<self.steering_limit<=1:
             raise ValueError('Invalid calibrated forward/steering limits')
-        if (type(self.steering_deadband) is not int or not 0<=self.steering_deadband<min(
-                abs(self.steering_left-self.steering_center),abs(self.steering_right-self.steering_center)) or
+        for left in (True,False):
+            end,deadband=self.steering_side(left)
+            if type(deadband) is not int or not 0<=deadband<abs(end-self.steering_center):
+                raise ValueError('Deadbands must fit inside the verified actuator range')
+        if (type(self.steering_deadband) is not int or self.steering_deadband<0 or
                 type(self.throttle_deadband) is not int or not 0<=self.throttle_deadband<abs(self.throttle_forward-self.throttle_neutral)):
             raise ValueError('Deadbands must fit inside the verified actuator range')
 
+    def steering_side(self,left):
+        """End byte and deadband of one side."""
+        own=self.steering_deadband_left if left else self.steering_deadband_right
+        return (self.steering_left if left else self.steering_right,
+                self.steering_deadband if own is None else own)
+
     def encode(self,command):
         steering=command.steering*self.steering_limit
-        end=self.steering_left if steering<0 else self.steering_right
+        end,deadband=self.steering_side(steering<0)
         sign=1 if end>self.steering_center else -1
-        amount=(self.steering_deadband+abs(steering)*(abs(end-self.steering_center)-self.steering_deadband)) if steering else 0
+        amount=(deadband+abs(steering)*(abs(end-self.steering_center)-deadband)) if steering else 0
         wheel=round(self.steering_center+sign*amount)
         sign=1 if self.throttle_forward>self.throttle_neutral else -1
         amount=(self.throttle_deadband+command.throttle*self.throttle_limit*(abs(self.throttle_forward-self.throttle_neutral)-self.throttle_deadband)) if command.throttle else 0

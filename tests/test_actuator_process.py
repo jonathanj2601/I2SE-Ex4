@@ -111,3 +111,18 @@ def test_replacement_throttle_mapping_and_last_successful_send_are_explicit():
     previous=actuator.last_packet;transport.fail=True
     with pytest.raises(OSError): actuator.apply(DriveCommand(0,0,100,200))
     assert actuator.last_packet==previous  # A failed neutral send must never be reported as successful.
+
+
+def test_left_and_right_steering_calibrate_separately():
+    from racecar.hardware.transport import ActuatorCalibration
+    from racecar.models import DriveCommand
+    def wheel(calibration,steering): return calibration.encode(DriveCommand(steering,0.,0,1))[9]
+    old=ActuatorCalibration(96,128,160,128,144,1.,1.,0,4)
+    assert [wheel(old,s) for s in (-1.,-.5,0.,.5,1.)]==[96,112,128,144,160]
+    # Center moved to where the car really drives straight; the sides differ.
+    new=ActuatorCalibration(96,118,160,128,144,1.,1.,0,4,6,2)
+    assert [wheel(new,s) for s in (-1.,-.01,0.,.01,1.)]==[96,112,118,120,160]
+    shared=ActuatorCalibration(96,128,160,128,144,1.,1.,5,4)
+    assert (wheel(shared,-.001),wheel(shared,.001))==(123,133)
+    for bad in ((22,None),(None,-1),(1.5,None)):
+        with pytest.raises(ValueError): ActuatorCalibration(96,118,160,128,144,1.,1.,0,4,*bad)

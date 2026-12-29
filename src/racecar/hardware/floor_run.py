@@ -42,8 +42,8 @@ def normalized(plan,calibration):
     """Commands that the verified calibration encodes to exactly these bytes."""
     c=calibration
     left=(plan.wheel<c.steering_center)==(c.steering_left<c.steering_center)
-    steering=_amount(plan.wheel,c.steering_center,c.steering_left if left else c.steering_right,
-                     c.steering_deadband)/c.steering_limit*(-1 if left else 1)
+    end,deadband=c.steering_side(left)
+    steering=_amount(plan.wheel,c.steering_center,end,deadband)/c.steering_limit*(-1 if left else 1)
     throttle=_amount(plan.throttle,c.throttle_neutral,c.throttle_forward,c.throttle_deadband)/c.throttle_limit
     if abs(steering)>1 or throttle>1: raise ValueError('Requested bytes exceed the limits of the verified profile')
     packet=c.encode(DriveCommand(steering,throttle,0,1))

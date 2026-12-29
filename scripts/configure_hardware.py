@@ -55,7 +55,10 @@ if __name__=='__main__':
                        ('steering_right','בית היגוי ימינה'),('throttle_neutral','בית מצערת עצירה'),
                        ('throttle_forward','הבית המרבי קדימה שנבדק')]:
         calibration[name]=integer(label,calibration[name],0,255)
-    calibration['steering_deadband']=integer('אזור מת בהיגוי: הפרש בתים שנמדד',calibration['steering_deadband'],0,30)
+    for side,label in (('left','שמאלה'),('right','ימינה')):
+        key=f'steering_deadband_{side}'
+        current=calibration['steering_deadband'] if calibration[key] is None else calibration[key]
+        calibration[key]=integer(f'אזור מת בהיגוי {label}: הפרש בתים שנמדד',current,0,30)
     calibration['throttle_deadband']=integer('אזור מת במצערת: הפרש בתים שנמדד',calibration['throttle_deadband'],0,30)
     calibration['steering_limit']=float(input(f"מקדם טווח היגוי מאומת 0–1 [{calibration['steering_limit']}]: ") or calibration['steering_limit'])
     calibration['throttle_limit']=float(input(f"מקדם טווח מצערת מאומת 0–1 [{calibration['throttle_limit']}]: ") or calibration['throttle_limit'])
