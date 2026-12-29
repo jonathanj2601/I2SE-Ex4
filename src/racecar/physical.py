@@ -115,6 +115,8 @@ class CameraRun:
                     raise TimeoutError('Camera frame exceeded the freshness deadline')
                 image=self.prepare_image(frame.image)
                 observation=vision.process(image,stamp.frame_id,stamp.pts_s)
+                # Commands of the countdown are never sent; do not count them as driving.
+                if race_started is None and hasattr(self.controller,'forget_commands'): self.controller.forget_commands()
                 plan=self.controller.plan(observation,time.monotonic_ns())
                 remaining=max(0,countdown_until-time.monotonic())
                 waiting_keyframe=recordings.snapshot()['recording_waiting_keyframe']
@@ -132,9 +134,12 @@ class CameraRun:
                     safety=self.actuator.snapshot()
                     if safety['state']=='fault': raise RuntimeError('Actuator fault: '+safety['reason'])
                     if safety['state']=='stopped': break
+                    # A controller that bounds a loss itself, by time and by measured
+                    # distance, stops first. Its neutral is already submitted here.
+                    if plan.reason=='track-lost': raise RuntimeError('Persistent loss of reliable track evidence')
                     if observation.state in {'unknown','predicted'}:
                         if unknown_since is None: unknown_since=time.monotonic()
-                        if time.monotonic()-unknown_since>.30:
+                        if time.monotonic()-unknown_since>getattr(self.controller,'loss_limit_s',.30):
                             raise RuntimeError('Persistent loss of reliable track evidence')
                     else: unknown_since=None
                 if not active or self.actuator_factory is None:

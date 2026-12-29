@@ -10,6 +10,7 @@ import cv2
 
 from .acquisition.video import VideoReader,validate_source
 from .control.predictive import PredictiveController,ControllerConfig
+from .control.floor import FloorConfig,FloorController
 from .hardware.safety import SafetySupervisor,MockActuator
 from .models import DriveCommand
 from .perception.vision import RoadPerception
@@ -161,7 +162,7 @@ class RuntimeService:
             # A camera-only preview uses the same explicit perception setting
             # as driving; reading it grants no motor authorization.
             profile=json.loads(Path(self.physical_profile).read_text(encoding='utf-8-sig')) if self.physical_profile else {}
-            controller=PredictiveController()
+            controller=FloorController()
             if physical:
                 from .hardware.process import ActuatorProcess
                 from .hardware.transport import load_verified_profile
@@ -182,9 +183,7 @@ class RuntimeService:
                     controller=PredictiveController(config,ground)
                 else:
                     limit=min(float(profile.get('race_throttle_limit',.35)),request.get('max_throttle',.3))
-                    controller=PredictiveController(ControllerConfig(max_throttle=limit,min_throttle=min(.07,limit),
-                        steering_gain=float(profile.get('image_steering_gain',1.8)),
-                        acceleration_rate=float(profile.get('acceleration_rate',.8))))
+                    controller=FloorController(FloorConfig(max_throttle=limit))
                 actuator_factory=lambda:ActuatorProcess(profile=self.physical_profile,authorized=True,
                     operator_present=self.operator_present,arm_ack=request['arm_ack'],
                     race_duration_s=min(60,request.get('duration',60)))
@@ -232,7 +231,7 @@ class RuntimeService:
             else:
                 source=VideoReader(request['source']);source.__enter__()
                 decoder=iter(source)
-                controller=PredictiveController()
+                controller=FloorController()
                 self.supervisor=None
             vision=RoadPerception(image_to_ground=controller.homography)
             countdown=request.get('countdown',3)

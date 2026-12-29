@@ -8,7 +8,7 @@ import time
 root=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(root/'src'))
 from racecar.acquisition.video import VideoReader
-from racecar.control.predictive import PredictiveController
+from racecar.control.floor import FloorController
 from racecar.perception.vision import RoadPerception
 from racecar.perception.overlay import annotate
 from racecar.recording.session import SessionRecorder,RecordingFrame,RecordingBackpressure
@@ -21,7 +21,7 @@ if __name__=='__main__':
     parser.add_argument('--frames',type=int)
     parser.add_argument('--output',type=Path,default=root/'recordings')
     args=parser.parse_args()
-    perception,controller=RoadPerception(),PredictiveController()
+    perception,controller=RoadPerception(),FloorController()
     with VideoReader(args.source) as source, SessionRecorder(args.output,metadata={'mode':'replay','source':source.info},decoded_original=False) as recorder, EncodedRecorder(recorder.directory/'original.mp4',source.stream) as encoded:
         source.packet_sink=encoded.submit
         print('Session:',recorder.session_id,flush=True)
