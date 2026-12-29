@@ -7,6 +7,7 @@ import time
 
 import cv2
 import numpy as np
+from .ground import GroundGeometry
 from .metric import MetricCorridor
 
 
@@ -46,6 +47,7 @@ class RoadPerception:
         self.pending_center=None
         self.pending_time=None
         self.pending_count=0
+        self.ground=GroundGeometry()
         self.metric=MetricCorridor(image_to_ground) if image_to_ground is not None else None
 
     def reset(self):
@@ -53,6 +55,7 @@ class RoadPerception:
         self.switch_candidate, self.switch_count = None, 0
         self.pending_center=self.pending_time=None
         self.pending_count=0
+        self.ground.reset()
         if self.metric: self.metric.reset()
 
     @staticmethod
@@ -100,6 +103,15 @@ class RoadPerception:
         return (x-edges[0])/width if width>.10 else None
 
     @staticmethod
+    def _long_straight_chain(center):
+        """Five or more dashes in one straight line from the car: enough to start
+        on a decorated mat, whose printed arrows hide the true lane edges."""
+        if len(center)<5: return False
+        p=np.asarray(center);fit=np.polyfit(p[:,1],p[:,0],1)
+        return bool(p[:,1].max()>=.78 and np.ptp(p[:,1])>=.25 and
+                    np.max(np.abs(np.polyval(fit,p[:,1])-p[:,0]))<.015)
+
+    @staticmethod
     def _ink_contrast(strength,labels,stats,centers):
         """Typical contrast of the strongest near markings; 0 when there are none."""
         h=strength.shape[0];found=[]
@@ -140,10 +152,13 @@ class RoadPerception:
     def _hypothesis(self, contrast, sign, y0, previous, edges=None):
         failures=[]
         h, w = contrast.shape
+        horizon=self.ground.horizon
         strength = contrast * sign
         threshold = max(14., float(np.percentile(np.abs(contrast[y0:]), 87)) * .95)
         mask = np.uint8(strength > threshold) * 255
         mask[:y0] = 0
+        # Nothing at or above the learned horizon can lie on the track surface.
+        if horizon is not None: mask[:max(y0,round((horizon+.012)*h))]=0
         mask[int(.98*h):] = 0
         count, labels, stats, centers = cv2.connectedComponentsWithStats(mask, 8)
         candidates, boundary_labels, component_contrast, component_axes = [], [], {}, {}
@@ -387,6 +402,16 @@ class RoadPerception:
             if points[0][1]<.78*h or span<.20 or len(points)<4:
                 score *= .35
                 failures.append('cold-start-near-field')
+        if not self.ground.ready and points and score>=.58:
+            center=[(p[0]/self.width,p[1]/h) for p in points]
+            horizon,spread=self.ground.find_horizon(center,left,right,h/self.width)
+            if spread<.25:
+                keep=[p[1]>horizon+.02 for p in center]
+                points=[p for p,ok in zip(points,keep) if ok];selected=[p[3] for p in points]
+                left,right=[[p for p in side if p[1]>horizon+.02] for side in (left,right)]
+            elif prior is None and not self._long_straight_chain(center):
+                score *= .35
+                failures.append('no-consistent-ground-plane')
         semantic = np.full_like(frame,(30,30,30))
         center = [(p[0]/self.width,p[1]/h) for p in points]
         valid = score>=.58 and blur>=12
@@ -452,6 +477,7 @@ class RoadPerception:
                                  inferred_left,inferred_right)
         if valid:
             self.previous, self.previous_time = result, now
+            self.ground.observe(center,left,right,h/self.width)
             if self.metric: self.metric.observe(center,left,right,now)
         elif state=='inferred' and self.metric:
             self.metric.support(center,now)
