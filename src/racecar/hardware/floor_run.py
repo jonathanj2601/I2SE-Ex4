@@ -10,7 +10,7 @@ from pathlib import Path
 import time
 
 from ..models import DriveCommand
-from .process import FLOOR_STEPS,ActuatorProcess
+from .process import FLOOR_STEPS,RACE_STEPS,ActuatorProcess
 from .steering_steps import STEERING_STEPS,allowed,side_of
 from .transport import load_verified_profile
 
@@ -35,8 +35,8 @@ class FloorPlan:
         elif type(self.wheel) is not int or not 96<=self.wheel<=160:
             raise ValueError('Floor runs stay inside the verified steering range 96-160')
         if self.above_144:
-            if type(self.throttle) is not int or self.throttle not in FLOOR_STEPS:
-                raise ValueError('Above 144 only the approved steps 148, 152, 156 and 160 exist')
+            if type(self.throttle) is not int or self.throttle not in RACE_STEPS:
+                raise ValueError(f'Above 144 only the approved steps {RACE_STEPS} exist')
             if not .2<=self.seconds<=1.: raise ValueError('A run above 144 lasts at most one second')
         elif type(self.throttle) is not int or not 128<=self.throttle<=144:
             raise ValueError('Floor runs stay inside the throttle range 128-144; no reverse')
@@ -86,6 +86,7 @@ def missing_step_evidence(plan,folder,steering_folder=None):
     if plan.wide_steering and not allowed(steering_folder or Path(folder).parent/'steering_steps',plan.wheel):
         return f'Verify {plan.wheel} with raised wheels first (scripts\\steering_steps.cmd {side_of(plan.wheel)})'
     if not plan.above_144: return ''
+    if plan.throttle not in FLOOR_STEPS: return f'{plan.throttle} has only the raised-wheel STOP check, no blind floor run'
     if not _recent(folder,lambda r:r.get('raised_stop_check') and r.get('operator_saw_stop') is True
                    and r['plan']['throttle']==plan.throttle):
         return f'Raise the wheels and pass the STOP check at {plan.throttle} first (--raised-stop-check)'

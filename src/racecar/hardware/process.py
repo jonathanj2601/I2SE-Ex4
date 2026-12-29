@@ -11,9 +11,12 @@ from .probe import STEERING_STEPS
 from .safety import SafetySupervisor
 from .transport import CalibratedActuator,UdpTransport,load_verified_profile
 
-# Owner-approved single floor-measurement steps above the profile's 144. Only
-# floor_run passes one; the dashboard and autonomous driving have no such option.
-FLOOR_STEPS=(148,152,156,160)
+# Owner-approved throttle limits above 144. The packet field accepts 0-255 and the
+# course's starter code drives forward at 192, so nothing beyond that exists here.
+# Autonomous driving gets one only through the v2 profile, one step after a clean lap.
+RACE_STEPS=(148,152,156,160,168,176,184,192)
+# Blind floor-measurement runs stay below; higher steps only turn raised wheels.
+FLOOR_STEPS=RACE_STEPS[:4]
 FLOOR_STEP_LIMIT_S=1.6
 STEERING_STEP_LIMIT_S=4.6  # A single floor run, at a steering step verified with raised wheels.
 
@@ -103,7 +106,7 @@ class ActuatorProcess:
     def __init__(self,*,journal=None,profile=None,authorized=False,operator_present=False,
                  arm_ack='',race_duration_s=60,floor_step=None,steering_step=None):
         physical=profile is not None
-        if floor_step is not None and (type(floor_step) is not int or floor_step not in FLOOR_STEPS or
+        if floor_step is not None and (type(floor_step) is not int or floor_step not in RACE_STEPS or
                                        race_duration_s>FLOOR_STEP_LIMIT_S):
             raise ValueError('Steps above 144 are single approved values for at most one second of driving')
         steps={byte for side in STEERING_STEPS.values() for byte in side[1:]}

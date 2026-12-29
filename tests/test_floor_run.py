@@ -113,6 +113,13 @@ def test_old_stop_checks_do_not_count(tmp_path):
     assert floor_run.missing_step_evidence(FloorPlan(128,148,1.,True),tmp_path)
 
 
+def test_steps_above_160_only_turn_raised_wheels(tmp_path):
+    for byte in (168,176,184,192):
+        assert 'no blind floor run' in floor_run.missing_step_evidence(FloorPlan(128,byte,1.,True),tmp_path)
+    result=run_floor(FloorPlan(128,192,.4,True),tmp_path/'r.json',calibration=HIGH,journal=tmp_path/'j',raised_stop_check=True)
+    assert result['outcome']=='automatic-stop'
+
+
 def test_supervisor_refuses_a_high_step_for_ordinary_driving(tmp_path):
     from racecar.hardware.process import ActuatorProcess
     for options in ({'floor_step':148},{'floor_step':148,'race_duration_s':60},{'floor_step':170,'race_duration_s':1.},
@@ -122,7 +129,7 @@ def test_supervisor_refuses_a_high_step_for_ordinary_driving(tmp_path):
 
 def test_high_step_byte_is_exact():
     from dataclasses import replace
-    for byte in (148,152,156,160):
+    for byte in (148,152,156,160,168,176,184,192):
         calibration=replace(HIGH,throttle_forward=byte)
         s,t=normalized(FloorPlan(118,byte,1.,True),calibration);packet=calibration.encode(DriveCommand(s,t,0,1))
         assert (packet[9],packet[10])==(118,byte)

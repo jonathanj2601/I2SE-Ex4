@@ -86,48 +86,55 @@ ORIGINAL={**{k:True for k in ('camera_verified','neutral_verified','steering_ver
                                       steering_limit=1.,throttle_limit=1.,steering_deadband=0,throttle_deadband=4)}
 
 
+def test_v2_is_built_from_the_raised_steps_alone(tmp_path):
+    side(tmp_path,['FARTHER']*4+['SAME']);side(tmp_path,['FARTHER','FARTHER','SAME'],which='left')
+    profile=profile_v2.build(ORIGINAL,tmp_path);path=tmp_path/'v2.json';profile_v2.save(profile,path)
+    c=load_verified_profile(path)[1];assert (c.steering_left,c.steering_center,c.steering_right,c.throttle_forward)==(80,119,192,144)
+    assert profile['steering_response']=={'straight_byte':119,'curvature_per_byte':.00084}
+
+
 def test_v2_uses_only_verified_and_measured_bytes(tmp_path):
     side(tmp_path,['FARTHER']*3+['SAME']);side(tmp_path,['FARTHER','SAME'],which='left')  # Right 184, left 88.
     before=json.dumps(ORIGINAL)
     runs=[measured(b) for b in (118,96,88,80,160,176,184,192)]
-    profile=profile_v2.build(ORIGINAL,runs,tmp_path);actuator=profile['actuator_calibration']
+    profile=profile_v2.build(ORIGINAL,tmp_path,runs);actuator=profile['actuator_calibration']
     assert (actuator['steering_left'],actuator['steering_center'],actuator['steering_right'],actuator['throttle_forward'])==(88,118,184,144)
     assert profile['steering_response']['curvature_per_byte']==pytest.approx(.00085,rel=.03) and json.dumps(ORIGINAL)==before
     path=tmp_path/'v2.json';path.write_text(json.dumps(profile));load_verified_profile(path)
     # A byte that does not turn tighter on the floor is not used.
     stuck=[m if m['wheel']<184 else {**m,'radius_cm':1/(.00085*58)} for m in runs]
-    assert profile_v2.build(ORIGINAL,stuck,tmp_path)['actuator_calibration']['steering_right']==176
-    with pytest.raises(ValueError,match='Not enough'): profile_v2.build(ORIGINAL,runs[:2],tmp_path)
-    with pytest.raises(ValueError,match='contradict'): profile_v2.build(ORIGINAL,[measured(b,.003) for b in (118,96,160,150)],tmp_path)
+    assert profile_v2.build(ORIGINAL,tmp_path,stuck)['actuator_calibration']['steering_right']==176
+    with pytest.raises(ValueError,match='Not enough'): profile_v2.build(ORIGINAL,tmp_path,runs[:2])
+    with pytest.raises(ValueError,match='contradict'): profile_v2.build(ORIGINAL,tmp_path,[measured(b,.003) for b in (118,96,160,150)])
 
 
-@pytest.mark.parametrize('change',[{'steering_right':184},{'steering_left':88},{'throttle_forward':148},{'throttle_forward':192}])
+@pytest.mark.parametrize('change',[{'steering_right':184},{'steering_left':88},{'throttle_forward':148},{'throttle_forward':192},{'throttle_forward':200}])
 def test_wider_ranges_without_measurements_are_refused(tmp_path,change):
     path=tmp_path/'p.json';path.write_text(json.dumps({**ORIGINAL,'actuator_calibration':{**ORIGINAL['actuator_calibration'],**change}}))
     with pytest.raises(PermissionError): load_verified_profile(path)
 
 
-def test_throttle_limit_rises_one_verified_step_after_a_clean_lap(tmp_path):
-    profile=profile_v2.build(ORIGINAL,[measured(b) for b in (118,96,104,160,150)],tmp_path)
-    floor=tmp_path/'floor';floor.mkdir();session=tmp_path/'s';session.mkdir()
-    def lap(byte,error=None):
-        (session/'session.json').write_text(json.dumps({'error':None,'metadata':{'mode':'physical-race','run_error':error}}))
-        (session/'diagnostics.jsonl').write_text(json.dumps({'evidence':{'last_udp_send':{'transmitted_throttle_byte':byte}}})+'\n')
-    def evidence(byte):
-        now=time.time()
-        (floor/f'a{byte}.json').write_text(json.dumps({'raised_stop_check':True,'operator_saw_stop':True,'plan':{'throttle':byte},'finished_unix_s':now}))
-        (floor/f'b{byte}.json').write_text(json.dumps({'outcome':'completed','plan':{'throttle':byte},'finished_unix_s':now}))
-    step=lambda byte,s=session:profile_v2.change_throttle(profile,byte,floor,s)
-    evidence(152);lap(144)
+def test_throttle_limit_rises_one_step_after_a_clean_lap_and_a_stop_check(tmp_path,monkeypatch):
+    profile=profile_v2.build(ORIGINAL,tmp_path);session=tmp_path/'s'
+    good=dict(mode='physical-race',error=None,throttle_limit=144,laps=1);run=dict(good)
+    monkeypatch.setattr(profile_v2,'analyze',lambda _:run)
+    def stop_check(byte,seen=True,age=0):
+        (tmp_path/f'a{byte}.json').write_text(json.dumps({'raised_stop_check':True,'operator_saw_stop':seen,'plan':{'throttle':byte},'finished_unix_s':time.time()-age}))
+    step=lambda byte,s=session:profile_v2.change_throttle(profile,byte,tmp_path,s)
+    stop_check(152)
     with pytest.raises(PermissionError,match='one step'): step(152)
-    with pytest.raises(PermissionError,match='STOP check'): step(148)
-    evidence(148)
+    for options in (dict(seen=False),dict(age=25*3600)):
+        stop_check(148,**options)
+        with pytest.raises(PermissionError,match='STOP check'): step(148)
+    stop_check(148)
     with pytest.raises(PermissionError,match='clean lap'): step(148,None)
-    lap(144,'RuntimeError: Persistent loss')
-    with pytest.raises(PermissionError,match='fault'): step(148)
-    lap(140)
-    with pytest.raises(PermissionError,match='not 144'): step(148)
-    lap(144);profile=step(148);path=tmp_path/'v2.json';path.write_text(json.dumps(profile))
-    assert load_verified_profile(path)[1].throttle_forward==148
-    with pytest.raises(ValueError): step(164)
-    assert profile_v2.change_throttle(profile,144,floor)['actuator_calibration']['throttle_forward']==144
+    for change,text in (({'error':'lost'},'fault'),({'throttle_limit':140},'not 144'),({'laps':0},'full lap'),({'mode':'camera-preview'},'physical')):
+        run.clear();run.update(good|change)
+        with pytest.raises(PermissionError,match=text): step(148)
+    # Every approved step, in order, up to 192 and not beyond.
+    for byte in (148,152,156,160,168,176,184,192):
+        run.clear();run.update(good|{'throttle_limit':profile['actuator_calibration']['throttle_forward']});stop_check(byte);profile=step(byte)
+    path=tmp_path/'v2.json';profile_v2.save(profile,path);assert load_verified_profile(path)[1].throttle_forward==192
+    for byte in (164,200):
+        with pytest.raises(ValueError): step(byte)
+    assert profile_v2.change_throttle(profile,184,tmp_path)['actuator_calibration']['throttle_forward']==184

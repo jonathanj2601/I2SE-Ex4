@@ -53,14 +53,14 @@ def _probe_worker(plan,endpoint,journal,report,stop,stop_after_s=None,disconnect
     transport=None;events=[];error=None;timer=None;wifi_thread=None;wifi_result={}
     def request_stop():
         events.append({'phase':'operator-stop-request','time_ns':time.monotonic_ns()})
-        if not journal: print('STOP אוטומטי — בקשת עצירה דרך אירוע החירום; צפה בגלגלים.',flush=True)
+        if not journal: print('Automatic STOP sent now: watch the wheels.',flush=True)
         stop.set()
     def lose_link():
         events.append({'phase':'wifi-disconnect-request','time_ns':time.monotonic_ns()})
         try:
             _disconnect_wifi()
             wifi_result.update(command_succeeded=True,completed_ns=time.monotonic_ns())
-            print('WiFi נותק — צפה בעצירה. אין חיבור מחדש אוטומטי.',flush=True)
+            print('WiFi disconnected: watch the wheels stop. It does not reconnect by itself.',flush=True)
         except Exception as exc:
             wifi_result.update(command_succeeded=False,error=str(exc),completed_ns=time.monotonic_ns())
     try:
@@ -80,8 +80,8 @@ def _probe_worker(plan,endpoint,journal,report,stop,stop_after_s=None,disconnect
                 ('watchdog-no-transmissions',plan.watchdog_gap_s,None)]:
             events.append({'phase':phase,'time_ns':time.monotonic_ns()})
             if not journal:
-                print({'initial-neutral':'שלב neutral','previous-step':'הבית הקודם','bounded-pulse':'שלב פולס קצוב',
-                       'watchdog-no-transmissions':'שלב ללא שידור — צפה בעצירה'}[phase],flush=True)
+                print({'initial-neutral':'neutral','previous-step':'previous step','bounded-pulse':'new step / short pulse',
+                       'watchdog-no-transmissions':'nothing is sent now: watch the wheels stop'}[phase],flush=True)
             deadline=time.monotonic()+duration
             next_send=0.
             while time.monotonic()<deadline and not stop.is_set():
@@ -103,7 +103,7 @@ def _probe_worker(plan,endpoint,journal,report,stop,stop_after_s=None,disconnect
         if timer: timer.cancel()
         events.append({'phase':'best-effort-neutral','time_ns':time.monotonic_ns()})
         fallback_ns=events[-1]['time_ns']
-        if not journal: print('חזרה ל־neutral; אם הגלגלים ממשיכים, כבה במתג.',flush=True)
+        if not journal: print('Back to neutral. If the wheels keep turning, use the switch on the car.',flush=True)
         if transport:
             for _ in range(5):
                 try: transport.send(build_packet())
