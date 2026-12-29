@@ -3,9 +3,9 @@
 **Result: 4 laps in 51.6 seconds**, fully autonomous, inside the lane.
 Track 1, clockwise, from a standing start. Laps: 13.0, 12.4, 13.0, 12.9 s.
 
-**[Watch the video](demo/four_laps_combined.mp4)** (external view and the car's camera, same run,
-real speed; [direct download](https://github.com/jonathanj2601/I2SE-Ex4/raw/main/demo/four_laps_combined.mp4), 38 MB)
-· [Telemetry CSV](demo/telemetry.csv) · [How it was measured](docs/RACE_RESULTS.md)
+**[Download the video](https://github.com/jonathanj2601/I2SE-Ex4/raw/main/demo/four_laps_combined.mp4)**
+(MP4, 38 MB): external view and the car's camera, same run, real speed.
+Also: [telemetry CSV](demo/telemetry.csv) · [how it was measured](docs/RACE_RESULTS.md)
 
 ## Problem and scope
 
