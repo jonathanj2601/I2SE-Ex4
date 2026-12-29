@@ -5,7 +5,7 @@ marks requirements that are **not in the written assignment**.
 
 | # | Source quote | Status | Evidence / what is missing |
 |---|---|---|---|
-| 1 | "perform a full (single) loop on the given track in under 1 minute" | **Missing** | Simulated only. No physical lap yet |
+| 1 | "perform a full (single) loop on the given track in under 1 minute" | **Missing** | Three physical attempts on 29 December failed in an end turn; laps are simulated only |
 | 2 | "without getting off the track(stay in the lane)" | **Missing** | Must be visible in the external video |
 | 3 | "maximize the number of laps ... in 1 minute" | **Missing** | Target: at least 4 laps |
 | 4 | "without any 'human in the loop'" | Done in software | Show an unassisted run |

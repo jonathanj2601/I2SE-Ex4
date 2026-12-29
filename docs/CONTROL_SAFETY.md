@@ -54,3 +54,19 @@ Loss of WiFi prevents software from delivering neutral: a firmware watchdog or
 independent cutoff must be demonstrated before floor driving. No automatic resume.
 
 Image-space operation requires verified camera orientation, neutral, steering/throttle, emergency stop and link-loss behavior. Full optical/ground/dynamics calibration is an additional metric-mode gate, not a prerequisite for the approved image-space baseline. Bounded secured-wheel probes are separate from autonomous floor driving, require explicit manual execution and never mark physical results verified automatically.
+
+## Ranges beyond the first bench check
+
+The control packet carries steering and throttle as bytes 0-255; no protocol rule gives
+96, 160 or 144. They were this project's first bench limits. The course's starter code
+calls steering 64 and 192 "full lock", so 200 and 208 are beyond its documented range.
+
+- `scripts/steering_steps`: raised wheels, motor byte always 128, one approved step at a
+  time, 0.8 s. The first step without extra angle, or any doubt, ends the side.
+- `floor_measure --wide-steering`: only a byte that passed that check; at most 4 s.
+- `floor_measure --above-144`: 148-160, after a raised STOP check at the same byte.
+- `scripts/build_profile_v2`: writes only `local/hardware-working-car-v2.json`. The
+  profile loader refuses wider bytes that are not recorded as measured, and any
+  throttle above 160. Its throttle limit rises one step after a clean recorded lap.
+
+Watchdog, arming, freshness limits, fault latch and STOP are unchanged.

@@ -56,8 +56,9 @@ A complete 1505-frame known no-track clip was rejected; this is not a general
 false-positive guarantee. Tests and current evidence are in PROJECT_STATUS.md.
 
 The owner verified neutral, steering bytes 96/160, throttle, STOP and link-loss
-stopping up to throttle byte 144. No physical lap was completed yet; Track 1 laps are
-simulated only and Track 2 still fails in simulation ([diagnosis](docs/DIAGNOSIS.md)).
+stopping up to throttle byte 144. Three autonomous attempts on Track 1 on 29 December
+2026 failed in a right-hand end turn; no physical lap was completed yet. Track 1 laps
+are simulated only and Track 2 still fails in simulation ([diagnosis](docs/DIAGNOSIS.md)).
 Actual iPhone reachability remains unverified. A physical lap is a mandatory
 remaining acceptance gate. Never mark private verification flags true without
 performing the tests. The image-space baseline can be tested after basic hardware

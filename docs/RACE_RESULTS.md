@@ -6,13 +6,16 @@ The owner's camera report verified H.264, 1280x720, 1491 frames, approximately
 24.997 source-PTS FPS and zero interruptions. Its old configured 60-second timeout
 ended that diagnostic. The owner later verified neutral, steering, throttle, STOP and
 link-loss stopping up to byte 144. Driving tests on Track 2 on 28 December ended in
-track loss after part of a lap. No physical lap or external race video is claimed.
+track loss after part of a lap. Three attempts on Track 1 on 29 December drove about
+98, 130 and 113 cm and lost the track in a right-hand end turn. No physical lap or external race video is claimed.
 
 ## Simulated laps on the real Track 1 photo
 
-One clockwise lap takes 46.5, 21.2, 14.2 and 10.5 s at 7, 15, 22 and 30 cm/s, and
-four laps take 57.3 s at 22 cm/s. Track 2 stops at about 0.4 lap. Conditions and
-failures: DIAGNOSIS.md. These are not physical results.
+With the steering and slowdown measured on 29 December, a clockwise lap at throttle 144
+takes about 45 s, but only with a right steering limit of 184 or more. Four laps in 60 s
+appear only at throttle 160 and with a smaller slowdown in turns than recorded. Track 2
+stops at about 0.4 lap. Conditions and failures: DIAGNOSIS.md. These are not physical
+results.
 
 ## Synthetic comparison
 

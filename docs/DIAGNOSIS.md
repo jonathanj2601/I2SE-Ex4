@@ -1,6 +1,7 @@
 # Why the car did not complete a lap: diagnosis and status
 
-Evidence is offline only. No physical run was made after these changes.
+The newest physical evidence is the three Track 1 attempts of 29 December 2026. The
+changes made after them were tested offline only.
 
 ## Recordings and tracks
 
@@ -11,7 +12,7 @@ Evidence is offline only. No physical run was made after these changes.
 | 224418, 230213 to 234435 | Track 2, counter-clockwise; every driving test |
 | 221909, 230134 | Desk or hand, no track |
 
-There is no driving on Track 1 and no right-turn driving data yet. In 230134 the old
+The three attempts of 20261229 below are the first driving on Track 1. In 230134 the old
 code accepted a desk as track and sent throttle byte 132.
 
 ## Causes
@@ -55,11 +56,73 @@ out of a rendered lane, perception stops at 5.1 cm (Track 1, half lane 6.2 cm) a
   unmeasured path in the tightest corner about 2.7 cm after 8 cm.
 - Delay, recordings 2338-2344: a changed throttle byte becomes visible after
   0.23-0.30 s; with processing about 0.28 s in total. That is 6 cm at 22 cm/s and
-  8 cm at 30 cm/s, so the controller predicts the position by 0.28 s. Resolution and
+  8 cm at 30 cm/s. The controller predicts by 0.36 s, which includes turning the wheels. Resolution and
   cropping are unchanged.
 - The CSV logged neutral for frames that arrived just before a decision. Fixed.
 
-## Simulated laps, Track 1 photo, clockwise
+## Physical attempts, Track 1, clockwise, 20261229
+
+033342, 033618 and 033744 all lost the track in a right-hand end turn. Measured from
+their recordings (floor motion and transmitted bytes; the external video was not
+available for this analysis):
+
+| Finding | Measured |
+|---|---|
+| Straight, throttle 144 | 11-14 cm/s |
+| Wheel at 160 before the loss, run 1 | from 9.2 s to 16 s; perception valid until 15.8 s |
+| Right radius at 160 | mean 30 cm; 23-34 cm in half-second windows |
+| End-turn centerline from the track photo | about 22 and 19 cm on average, 8-15 cm locally |
+| Curvature per steering byte | 0.00084/cm, zero at 119-120 |
+| Speed in tight turns, throttle 144 | 3-7 cm/s, also in the left curve at byte 96 |
+| Processing per frame | median 33-36 ms; 14-18 ms in the rehearsal, so the laptop was loaded |
+
+The same line predicts a 16 cm radius near byte 193; that is an extrapolation. The
+controller had assumed twice the real steering effect, so it reached 160 late. On the
+same recordings the new controller asks for 160 earlier by 2.4, 2.8 and 0.7 s.
+
+## Simulation with the measured car
+
+`scripts/simulate_photo_track.py` now applies bytes, the measured steering and the
+slowdown in turns. Speed tighter than a 23 cm radius and above byte 144 is assumed. The
+margin is from the outline of the car (3.5 x 8 cm, from photos) to the nearest line.
+Throttle 144, three random seeds each:
+
+| Case | Result | Smallest margin |
+|---|---|---|
+| Old controller, bytes 96-160 | lost in the end turn at 0.39 lap, 3 of 3 (as on the car) | - |
+| New line only, 96-160 | lost in the same turn at 0.42 lap, 3 of 3 | - |
+| Wider steering only, 72-192 | lap, 3 of 3, 45-46 s | 2.5 cm |
+| Both | lap, 3 of 3, about 45 s | 2.9 cm |
+
+The wider steering makes the lap possible; the new controller adds tolerance. In single
+runs the old one lost the track with a 12% weaker steering and at throttle 160, and the
+new one finished both. Right limit with the new controller, two seeds each: 168 and 176
+lost, 184 lap with 1.9 cm, 192 and 208 lap with 2.8 cm. In the gentle left curve the car
+stays within 1.1 cm of the dashes. Started in the left curve, the old controller also
+loses the second end turn, as in 033744.
+
+Four laps, steering 88-192, one seed each:
+
+| Throttle limit | Slowdown in turns | Four laps | Margin |
+|---|---|---|---|
+| 160 | as recorded | 73 s, too slow | 1.6 cm |
+| 160 | 70% of it | 56 s | 1.6 cm |
+| 160 | 40% of it | 48 s | 2.0 cm |
+| 156 / 152 | 70% of it | 62 s / 75 s, too slow | 2.0 cm |
+| 160, right limit 184 | 70% of it | 56 s | 0.2 cm |
+
+Still failing: at throttle 160 a longer delay (0.32-0.36 s from picture to effect
+instead of 0.28 s) lost the track in an end turn in about a third of the runs. Track 2
+still stops at 0.43 lap, and Track 1 counter-clockwise at 0.24, there with the car on
+the line.
+
+Throttle compensation: the controller holds up to 30 cm/s and raises the throttle when a
+turn slows the car, never above the profile limit. At limit 144 the car is already at the
+limit all the time, so it cannot help there.
+
+## Earlier simulation, before the steering was measured
+
+It assumed a car that turns about twice as tightly and does not slow down in turns.
 
 `scripts/simulate_photo_track.py`; delay 0.28 s, straight request -0.33. This is a
 simulation from a photo, not a physical result.
@@ -96,7 +159,8 @@ The motion is uneven, with peaks of 8-11 cm/s, and byte 144 was never held stead
 
 Byte 144 is probably far too slow for four laps. The starter protocol allows 0-255 with
 128 as stop and gives no reason for 144; it was this project's own bench limit. The
-owner approved single steps up to 160 for `floor_measure` only. Driving stays at 144.
+owner approved steps up to 160: first in `floor_measure`, then in the v2 profile, one
+step after each clean lap.
 
 ## Next
 

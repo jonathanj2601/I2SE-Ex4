@@ -121,7 +121,8 @@ def test_physical_pipeline_fault_latches_with_local_video_and_journal_only(tmp_p
     source=road_video(tmp_path/'input.mp4',count=16)
     profile={name:True for name in REQUIRED_VERIFICATIONS}
     profile.update(control_mode='image',calibration_verified=False,verification_evidence={'synthetic_test':True},
-        actuator_calibration=asdict(ActuatorCalibration()),control_endpoint={'host':'172.16.11.1','port':23458})
+        actuator_calibration=asdict(ActuatorCalibration(96,128,160,128,144)),control_endpoint={'host':'172.16.11.1','port':23458})
+    profile['steering_response']={'straight_byte':118,'curvature_per_byte':.0009}  # As in a v2 profile.
     path=tmp_path/'hardware.json';path.write_text(json.dumps(profile))
     journal=tmp_path/'actuator.jsonl'
     monkeypatch.setattr('racecar.hardware.process.ActuatorProcess',lambda **_:ActuatorProcess(journal=journal))
