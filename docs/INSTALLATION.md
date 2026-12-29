@@ -1,5 +1,7 @@
 # Offline installation and execution
 
+This guide is for Windows. The steps for macOS and Linux are in the [README](../README.md#install).
+
 Use 64-bit Python 3.13 on Windows. The project was verified with Python 3.13.5.
 All approved dependencies are hash-locked in requirements.lock; 26 distributions
 are cached in the ignored wheelhouse. No global packages or Apple drivers are needed
@@ -29,7 +31,7 @@ not change execution policy, firewall or system settings. Existing environments 
 not deleted. Review package installation before running it on a new machine.
 
 Without the wheelhouse, a computer with internet access can install the same locked
-versions from PyPI. This way was not tried in this project:
+versions from PyPI. This was tested in a fresh clone on the development computer:
 
 ```bat
 py -3.13 -m venv .venv
