@@ -1,78 +1,61 @@
 # Amazing Race — autonomous FPV RC car
 
-An offline Windows/Python system for driving a proportional-steering RC car from
-its camera frames. The objective is the most valid laps in 60 seconds, with at
-least one contained physical lap under a minute. Driving over the dashed centerline
-is allowed; the entire car must remain between the outer road boundaries.
+**Result: 4 laps in 51.6 seconds**, fully autonomous, inside the lane.
+Track 1, clockwise, from a standing start. Laps: 13.0, 12.4, 13.0, 12.9 s.
 
-## Start
+**[Watch the video](demo/four_laps_combined.mp4)** (external view and the car's camera, same run,
+real speed; [direct download](https://github.com/jonathanj2601/I2SE-Ex4/raw/main/demo/four_laps_combined.mp4), 38 MB)
+· [Telemetry CSV](demo/telemetry.csv) · [How it was measured](docs/RACE_RESULTS.md)
 
-From this checkout, double-click **run.cmd**, or run it in CMD. Open
-http://127.0.0.1:8000. Default startup supports simulation and local video analysis;
-it cannot connect to a car or initialize a motor sender.
+## Problem and scope
+
+From the live camera video of a small RC car, find the lane in real time and send wheel
+and speed commands, so that the car completes as many laps as possible in one minute
+without leaving the lane and without a human driver. The project covers track detection,
+control, safety, recording, simulation, a local web page and tests.
+
+## How it works
+
+1. **Camera:** only the newest frame is used, at about 25 frames per second.
+2. **Track detection:** finds the dashed line and both solid lines and places them on the floor.
+3. **Control:** predicts where the car will be after the delay, picks a line it can really
+   drive, and slows down for turns.
+4. **Safety:** a separate process sends the commands. An old frame, a lost track or STOP
+   means neutral, and the car never continues by itself after a fault.
+
+## Run it without a car
+
+Windows, 64-bit Python 3.13. [Install once](docs/INSTALLATION.md), then:
 
 ```bat
-run.cmd doctor
 run.cmd
-run.cmd analyze --source "path\to\local-video.mp4"
-run.cmd simulate --layout all --style all --strategy both
-run.cmd verify-recording recordings\SESSION_ID
+run.cmd analyze --source "path\to\fpv-video.mp4"
+run.cmd simulate --layout oval --style white --strategy both
+.venv\Scripts\python.exe -m pytest -q
 ```
 
-[Installation and offline restore](docs/INSTALLATION.md) ·
-[Exact finals/hardware instructions in Hebrew](docs/FINALS_HE.md) ·
-[Requirement-by-requirement audit](docs/REQUIREMENTS_AUDIT.md)
+`run.cmd` serves the web page at http://127.0.0.1:8000. `analyze` writes the original video,
+an overlay with the lane center, wheel and speed, and a CSV file.
 
-## Implemented
+## Drive the car
 
-- One explicitly authorized camera connection, H.264/HEVC decoding and source timing.
-- Continuous MJPEG preview; latest-frame control without an accumulating image queue.
-- Adaptive contrast/geometry perception for white, pink and dark tracks, temporal
-  acquisition, semantic diagnostics and explicit measured/inferred/unknown states.
-- Predictive steering, image-space fallback, calibrated pure pursuit, curvature/
-  visibility/braking speed planning and bounded acceleration.
-- Procedural closed-loop FPV simulation with configurable camera, steering/vehicle
-  response and delays. Simulator truth is reserved for evaluation.
-- Separate actuator supervisor process, deliberate arming, stale-data/command expiry,
-  latched faults, emergency stop and verified-profile gating.
-- Original encoded video, annotated video and native-frame-rate four-column CSV;
-  nonblocking recording controls, session IDs, manifests and local downloads.
-- Responsive local web application, synchronization screen, offline assets, replay,
-  simulation and separately enabled camera/racing modes.
-- Offline calibration tools and bounded, explicitly authorized secured-wheel probes.
+`scripts\race_session.cmd` guides through the checks and the runs; see the
+[session guide](docs/SESSION_HE.md) and the [hardware checks](docs/FINALS_HE.md) (Hebrew).
+Keep a hand near the car's switch.
 
-## Evidence and limits
+In the CSV (`time,frame,wheel,speed`), wheel 50 is straight ahead and speed is the
+requested throttle in percent, not the measured speed.
 
-The owner verified a real camera stream: H.264, 1280x720, approximately 25 FPS and
-zero interruptions in a 60-second test. Manufacturer HEVC/20 FPS and app-recording
-1080p claims are separate; the software does not force them onto the live stream.
+## Known limits
 
-A complete 18-case synthetic comparison improved first white/pink oval laps from
-29.8/30.6 seconds to 18.8/19.2 seconds, with three valid laps and no departures in
-those predictive cases. Other layouts/appearances still stopped before a lap.
-These are simulated results, not proof of physical racing or universal robustness.
-A complete 1505-frame known no-track clip was rejected; this is not a general
-false-positive guarantee. Tests and current evidence are in PROJECT_STATUS.md.
+- Only Track 1, clockwise, works. Track 2 and counter-clockwise driving are not supported.
+- The result comes from one run; earlier runs failed ([list](docs/RACE_RESULTS.md)).
+- Start on the dashed line at the beginning of the long straight.
+- The web page was not tested on a real phone.
 
-Physical steering/throttle, firmware link-loss stopping, floor performance and
-actual iPhone USB reachability remain unverified. A physical lap is a mandatory
-remaining acceptance gate. Never mark private verification flags true without
-performing the tests. The image-space baseline can be tested after basic hardware
-checks; metric racing additionally requires measured camera/dynamics calibration.
+## Documents
 
-## Engineering and submission
-
-[SRS](docs/SRS.md) · [Architecture and diagrams](docs/ARCHITECTURE.md) ·
-[Simulator review](docs/SIMULATION_REVIEW.md) · [Racing control](docs/RACING.md) ·
-[Testing](docs/TESTING.md) · [Recording](docs/RECORDING.md) ·
-[Tuning and benchmarks](docs/TUNING_AND_BENCHMARKS.md) ·
-[Demonstration](docs/DEMONSTRATION.md) · [Results](docs/RACE_RESULTS.md) ·
-[AI disclosure](AI_USAGE.md)
-
-The required demonstration includes both original car FPV and an external iPhone
-video of actual autonomous driving. Keep original/overlay/CSV, external footage and
-synchronization evidence together. Private references, photos, recordings, wheels,
-credentials and local profiles are excluded from Git. No forms are submitted by
-this project. The owner submits the repository link and required demonstration.
-
-Integrated camera startup: see [the Hebrew retest guide](docs/CAMERA_RETEST_HE.md).
+[SRS](docs/SRS.md) · [Requirements](docs/REQUIREMENTS_AUDIT.md) · [Architecture](docs/ARCHITECTURE.md) ·
+[Simulation review](docs/SIMULATION_REVIEW.md) · [Tuning and benchmarks](docs/TUNING_AND_BENCHMARKS.md) ·
+[Testing](docs/TESTING.md) · [Results](docs/RACE_RESULTS.md) · [Diagnosis](docs/DIAGNOSIS.md) ·
+[Safety](docs/CONTROL_SAFETY.md)

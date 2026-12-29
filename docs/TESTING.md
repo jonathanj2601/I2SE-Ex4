@@ -1,9 +1,18 @@
 # Testing and evidence
 
-Latest full suite: 112 passed, six unittest subtests passed; one non-failing upstream
-Starlette/httpx TestClient deprecation warning. Reports are kept privately under
-reports/tests/. Tests never connect to the physical car. Real UDP transports are
-replaced by fake sockets or journal actuators during automated tests.
+Latest full suite, 29 December 2026: 303 passed, 3 skipped, six unittest subtests passed.
+The three skipped tests need a private recording of the car standing on a straight; with
+such a recording from 28 December they pass too. They do not fit recordings of a drive.
+
+The suite was run in parts. Three real-time camera and web tests failed once while other
+parts loaded the computer; their files then passed three times out of three alone, so
+close other programs first. One upstream Starlette/httpx deprecation warning remains.
+Tests never connect to the physical car: real UDP transports are replaced by fake sockets
+or journal actuators.
+
+The levels of evidence are kept apart: unit tests, replay of real recordings, closed-loop
+simulation, and the physical run measured from the external video (RACE_RESULTS.md).
+Passing software tests is never reported as a physical result.
 
 Coverage includes source authorization before av.open; real synthetic H.264/HEVC
 encoding and decoding; variable PTS; continuous/timed camera stop; Windows CMD launch
@@ -35,6 +44,7 @@ videos are evaluated as external demonstrations rather than navigation benchmark
 
 Browser testing exercised simulation, countdown, live MJPEG, finalization/history and
 representative phone sizing. The phone layout keeps Start/Stop accessible while
-viewing camera output. Actual iPhone Safari/USB connectivity, physical live remux,
-glass-to-glass latency, clean reboot/restore, controls, watchdog and real laps still
-require supervised verification. Read FINALS_HE.md before any physical operation.
+viewing camera output. The page was never opened on a real phone. A fresh clone with the
+offline wheels was installed on the development computer and ran `doctor`, `simulate`,
+`analyze` and the web page; another computer was not tried. Read FINALS_HE.md before any
+physical operation.

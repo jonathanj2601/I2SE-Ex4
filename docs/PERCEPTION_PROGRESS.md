@@ -1,6 +1,7 @@
 # Perception development evidence
 
-Status: implemented experimental perception; physical driving remains unverified.
+Status: this file describes the first versions. The final detection measured the lane in
+1496 of 1501 frames of the four-lap run (RACE_RESULTS.md).
 
 Both contrast polarities are evaluated with local illumination compensation,
 perspective-dependent filter scale, dashed-component association, boundary geometry

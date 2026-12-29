@@ -10,6 +10,7 @@ import cv2
 
 from .acquisition.video import VideoReader,validate_source
 from .control.predictive import PredictiveController,ControllerConfig
+from .control.floor import FloorConfig,FloorController,steering_range,target_speeds
 from .hardware.safety import SafetySupervisor,MockActuator
 from .models import DriveCommand
 from .perception.vision import RoadPerception
@@ -18,6 +19,29 @@ from .recording.session import RecordingFrame
 from .recording.coordinator import RecordingCoordinator
 from .simulation.world import TrackWorld,SimConfig
 from .physical import CameraRun
+
+
+PREVIEW_S=.10  # Dashboard pictures while racing; perception and recording use every frame.
+
+
+def request_full_speed():
+    """Ask Windows not to move this process to its power-saving mode.
+
+    Windows may do that to a console hidden behind the browser. Forcing that mode
+    on the owner's laptop raised perception from 14 to 70 ms per picture.
+    """
+    import sys
+    if sys.platform!='win32': return False
+    import ctypes
+    from ctypes import wintypes
+
+    class Throttling(ctypes.Structure): _fields_=[(name,wintypes.ULONG) for name in ('version','control','state')]
+    kernel=ctypes.WinDLL('kernel32');kernel.GetCurrentProcess.restype=wintypes.HANDLE
+    kernel.SetProcessInformation.argtypes=(wintypes.HANDLE,ctypes.c_int,ctypes.c_void_p,wintypes.DWORD)
+    kernel.SetPriorityClass.argtypes=(wintypes.HANDLE,wintypes.DWORD)
+    process=kernel.GetCurrentProcess();never=Throttling(1,1,0)  # Execution speed: never throttled.
+    unthrottled=kernel.SetProcessInformation(process,4,ctypes.byref(never),ctypes.sizeof(never))
+    return bool(unthrottled) and bool(kernel.SetPriorityClass(process,0x8000))  # Above normal.
 
 
 class RuntimeService:
@@ -30,7 +54,7 @@ class RuntimeService:
         self.frame_condition=threading.Condition(self.lock)
         self.status={'stage':'idle','mode':None,'safety_state':'disarmed','physical_verified':False,'frames':0}
         self.images={}
-        self.image_sequence=0
+        self.image_sequence=0;self.previewed=0.
         self.sync_serial=0
         self.worker=None
         self.stop_event=threading.Event()
@@ -71,6 +95,9 @@ class RuntimeService:
                 self.frame_condition.notify_all()
 
     def _preview(self,images):
+        if self.status.get('mode')=='physical-race':
+            if time.monotonic()-self.previewed<PREVIEW_S: return
+            self.previewed=time.monotonic()
         try: self.previews.put_nowait(images)
         except Full:
             try: self.previews.get_nowait()
@@ -119,7 +146,8 @@ class RuntimeService:
         with self.frame_condition: self.images.clear()
         self.record_requested=request.get('record',True)
         self._update(stage='starting',mode=request['mode'],frames=0,error=None,laps=0,
-                     off_track_events=0,elapsed_s=0,recording=False,safety_state='disarmed')
+                     off_track_events=0,elapsed_s=0,recording=False,safety_state='disarmed',
+                     transmitted_throttle_byte=None,transmitted_wheel_byte=None,controller_max_throttle=None)
         self.worker=threading.Thread(target=self._run_camera if mode in {'camera-preview','physical-race'} else self._run,
                                      args=(request,),daemon=True)
         self.worker.start()
@@ -157,12 +185,15 @@ class RuntimeService:
         try:
             physical=request['mode']=='physical-race'
             actuator_factory=None;undistorter=None
-            controller=PredictiveController()
+            # A camera-only preview uses the same explicit perception setting
+            # as driving; reading it grants no motor authorization.
+            profile=json.loads(Path(self.physical_profile).read_text(encoding='utf-8-sig')) if self.physical_profile else {}
+            controller=FloorController()
             if physical:
                 from .hardware.process import ActuatorProcess
                 from .hardware.transport import load_verified_profile
                 from .calibration.camera import LensCalibration,Undistorter
-                profile,_,_=load_verified_profile(self.physical_profile)
+                profile,calibration,_=load_verified_profile(self.physical_profile)
                 if profile.get('control_mode','image')=='metric':
                     required={'max_speed_mps','braking_mps2','lateral_accel_mps2','wheelbase_m',
                               'max_steering_rad','response_tau_s','transport_latency_s','max_throttle'}
@@ -178,13 +209,13 @@ class RuntimeService:
                     controller=PredictiveController(config,ground)
                 else:
                     limit=min(float(profile.get('race_throttle_limit',.35)),request.get('max_throttle',.3))
-                    controller=PredictiveController(ControllerConfig(max_throttle=limit,min_throttle=min(.07,limit),
-                        steering_gain=float(profile.get('image_steering_gain',1.8)),
-                        acceleration_rate=float(profile.get('acceleration_rate',.8))))
+                    controller=FloorController(FloorConfig(max_throttle=limit,
+                        **steering_range(calibration,**profile.get('steering_response',{})),**target_speeds(profile)))
                 actuator_factory=lambda:ActuatorProcess(profile=self.physical_profile,authorized=True,
                     operator_present=self.operator_present,arm_ack=request['arm_ack'],
                     race_duration_s=min(60,request.get('duration',60)))
             self.supervisor=None
+            self._update(controller_max_throttle=controller.config.max_throttle)
             # Keep TCP/single-thread decode identical to the working standalone
             # diagnostic. Allow RTSP setup/jitter more time without relaxing the
             # independent 200 ms armed-frame/actuator freshness deadlines.
@@ -192,10 +223,12 @@ class RuntimeService:
                                open_timeout=10.0,read_timeout=5.0)
             self.camera_run=CameraRun(reader,controller,self.root/'recordings',actuator_factory=actuator_factory,
                 undistorter=undistorter,on_status=self._update,on_images=self._preview,on_sync=self._sync,
-                rotation=profile.get('rotation',0) if physical else 0)
+                rotation=profile.get('rotation',0) if physical else 0,
+                perception_horizon=profile.get('perception_horizon',.50))
             self.camera_run.run(self.stop_event,duration=min(60,request.get('duration',60)) if physical else request.get('duration',60),
                 countdown=request.get('countdown',3),record_requested=lambda:self.record_requested,arm_confirmed=physical)
-            self._update(stage='finished',safety_state='stopped')
+            self._update(stage='finished',safety_state='stopped',speed=0,wheel=50,
+                         transmitted_throttle_byte=None,transmitted_wheel_byte=None)
         except Exception as exc:
             if request['mode']=='physical-race': self.physical_fault_latched=True
             self._update(stage='fault',safety_state='fault',fault_latched=self.physical_fault_latched,
@@ -225,7 +258,7 @@ class RuntimeService:
             else:
                 source=VideoReader(request['source']);source.__enter__()
                 decoder=iter(source)
-                controller=PredictiveController()
+                controller=FloorController()
                 self.supervisor=None
             vision=RoadPerception(image_to_ground=controller.homography)
             countdown=request.get('countdown',3)

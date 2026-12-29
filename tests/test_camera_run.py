@@ -1,4 +1,5 @@
 from fractions import Fraction
+from dataclasses import replace
 import json
 import threading
 import time
@@ -229,3 +230,48 @@ def test_armed_run_keeps_short_frame_gap_deadline(tmp_path):
     with pytest.raises(TimeoutError,match='fresh camera frame'):
         runner.run(threading.Event(),duration=2,countdown=0,record_requested=lambda:False,arm_confirmed=True)
     assert actuator.closed and actuator.state=='stopped'
+
+
+def test_armed_floor_controller_faults_soon_after_the_road_disappears(tmp_path):
+    import numpy as np
+    from racecar.control.floor import FloorController
+    class VanishingRoad(LiveCameraFixture):
+        def __iter__(self):
+            for frame in super().__iter__():
+                yield frame if frame.stamp.frame_id<30 else replace(frame,image=np.full_like(frame.image,90))
+    class RecordingActuator:
+        state='disarmed';commands=[]
+        def start(self): pass
+        def arm(self,**_): self.state='running'
+        def submit(self,command,_): self.commands.append((time.monotonic(),command.throttle))
+        def snapshot(self): return {'state':self.state}
+        def stop(self): self.state='stopped'
+        def close(self): self.stop()
+    actuator=RecordingActuator()
+    runner=CameraRun(VanishingRoad(),FloorController(),tmp_path,actuator_factory=lambda:actuator)
+    with pytest.raises(RuntimeError,match='Persistent loss'):
+        runner.run(threading.Event(),duration=10,countdown=0,record_requested=lambda:False,arm_confirmed=True)
+    assert any(throttle>0 for _,throttle in actuator.commands)
+    assert actuator.commands[-1][1]==0 and actuator.state=='stopped'
+
+
+def test_csv_keeps_a_held_command_until_it_expires():
+    from racecar.control.predictive import ControlPlan
+    from racecar.models import DriveCommand,FrameStamp
+    from racecar.perception.vision import RoadObservation
+    from racecar.recording.aligned import AlignedFrameRecorder,DecisionTimeline
+    import numpy as np
+    from types import SimpleNamespace
+    ms=1_000_000;rows=[]
+    session=SimpleNamespace(submit=rows.append,metadata={},error=None)
+    timeline=DecisionTimeline()
+    # Decided 60 ms after frame 0 arrived, i.e. just after frame 1 arrived.
+    command=DriveCommand(.4,.8,1060*ms,1210*ms)
+    timeline.publish(RoadObservation(0,'measured',.9,'dark-markings'),ControlPlan(command,None,0.,'floor-line'),0.,'running')
+    writer=AlignedFrameRecorder(session,None,timeline)
+    for i in (1,2,3,6):
+        writer.submit(SimpleNamespace(stamp=FrameStamp(i,i*.04,(1000+40*i)*ms),duration_s=.04,
+                                      image=np.zeros((90,160,3),np.uint8)))
+    writer.close()
+    assert [round(row.speed) for row in rows]==[80,80,80,0]
+    assert [round(row.wheel) for row in rows]==[70,70,70,50]

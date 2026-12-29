@@ -28,6 +28,15 @@ and invokes pip with --no-index and --require-hashes. It downloads nothing and d
 not change execution policy, firewall or system settings. Existing environments are
 not deleted. Review package installation before running it on a new machine.
 
+Without the wheelhouse, a computer with internet access can install the same locked
+versions from PyPI. This way was not tried in this project:
+
+```bat
+py -3.13 -m venv .venv
+.venv\Scripts\python.exe -m pip install --require-hashes -r requirements.lock
+run.cmd doctor
+```
+
 Read-only wheelhouse availability verification:
 
 ```bat
@@ -35,8 +44,8 @@ Read-only wheelhouse availability verification:
 ```
 
 This offline resolver dry-run passed for all 26 locked distributions. Imports,
-pip check and H.264/HEVC encode/decode tests passed. A clean Windows reboot and an
-actual fresh-environment restoration remain separate manual acceptance tests.
+pip check and H.264/HEVC encode/decode tests passed. A fresh clone was installed from the
+wheelhouse on the development computer. Another computer was not tried.
 
 ```bat
 run.cmd analyze --source "path\to\local-video.mp4"

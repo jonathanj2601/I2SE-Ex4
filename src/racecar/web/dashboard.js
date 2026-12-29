@@ -6,6 +6,8 @@ let cameraAvailable = false;
 let motionEnabled = false;
 let recording = false;
 let historyKey = '';
+// The guided session opens the page with ?race: its fixed settings, never the arming text.
+const guidedRace = new URLSearchParams(location.search).has('race');
 
 async function jsonRequest(path, options = {}) {
   const response = await fetch(path, options);
@@ -21,6 +23,10 @@ function post(path, body) {
 
 function modeChanged() {
   const mode = $('mode').value;
+  // Physical percentages span the profile's verified byte range, not the
+  // protocol's full motor range. The server still applies the profile cap.
+  $('throttle').max = mode === 'physical-race' ? '1' : '0.7';
+  $('throttleValue').textContent = Math.round(100 * Number($('throttle').value)) + '%';
   $('simOptions').hidden = mode !== 'simulation';
   $('sourceOptions').hidden = mode !== 'replay';
   $('throttleOptions').hidden = !['simulation','physical-race'].includes(mode);
@@ -49,8 +55,11 @@ async function stopRun() {
 }
 
 $('mode').onchange = () => {
-  if ($('mode').value === 'physical-race') $('throttle').value = '.15';
+  if ($('mode').value === 'physical-race') $('throttle').value = guidedRace ? '1' : '.15';
   modeChanged();
+};
+$('throttle').oninput = () => {
+  $('throttleValue').textContent = Math.round(100 * Number($('throttle').value)) + '%';
 };
 $('armAck').oninput = modeChanged;
 $('stop').onclick = stopRun;
@@ -136,8 +145,12 @@ async function poll() {
     $('processing').textContent = state.processing_ms == null ? '—' : state.processing_ms.toFixed(0) + 'ms';
     $('frames').textContent = state.frames + ' frames';
     $('controls').textContent = 'Wheel ' + (state.wheel == null ? '—' : state.wheel.toFixed(0) + '%') +
-      ' · Speed request ' + (state.speed == null ? '—' : state.speed.toFixed(0) + '%');
-    $('observation').textContent = state.observation || 'No observations';
+      ' · Speed request ' + (state.speed == null ? '—' : state.speed.toFixed(0) + '%') +
+      (state.transmitted_throttle_byte == null ? '' : ' · UDP TX byte ' + state.transmitted_throttle_byte) +
+      (state.mode !== 'physical-race' || state.controller_max_throttle == null ? '' :
+        ' · Controller cap ' + Math.round(100 * state.controller_max_throttle) + '%');
+    $('observation').textContent = (state.observation || 'No observations') +
+      (state.perception_reason ? ' · ' + state.perception_reason : '');
     $('offtrack').textContent = (state.off_track_events || 0) + ' off-track events';
     $('countdown').textContent = state.stage === 'countdown' ? state.countdown : '';
     $('error').textContent = state.error || state.timestamp_warning || '';
@@ -160,5 +173,13 @@ jsonRequest('/api/sources').then(sources => {
     $('source').append(option);
   }
 }).catch(error => { $('error').textContent = error.message; });
+if (guidedRace) {
+  $('mode').value = 'physical-race';
+  $('throttle').max = '1';
+  $('throttle').value = '1';
+  $('duration').value = '60';
+  $('record').checked = true;
+  modeChanged();
+}
 poll();
 refreshHistory();

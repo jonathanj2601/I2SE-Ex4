@@ -1,5 +1,5 @@
 """Spawned actuator supervision remains responsive if vision/native decoding blocks."""
-from dataclasses import asdict
+from dataclasses import asdict,replace
 import json
 import multiprocessing as mp
 from pathlib import Path
@@ -7,8 +7,18 @@ from queue import Empty,Full
 import time
 
 from ..models import DriveCommand,SafetyState
+from .probe import STEERING_STEPS
 from .safety import SafetySupervisor
 from .transport import CalibratedActuator,UdpTransport,load_verified_profile
+
+# Owner-approved throttle limits above 144. The packet field accepts 0-255; the
+# course's starter code drives gently at 138 and says to raise it slowly.
+# Autonomous driving gets it only through the v2 profile, after a clean lap. 152 already
+# passes 30 cm/s, more than 15 s laps need, so faster laps raise the target speed instead.
+RACE_STEPS=(152,)
+FLOOR_STEPS=RACE_STEPS
+FLOOR_STEP_LIMIT_S=1.6
+STEERING_STEP_LIMIT_S=4.6  # A single floor run, at a steering step verified with raised wheels.
 
 
 class JournalActuator:
@@ -35,6 +45,12 @@ def _worker(options,controls,commands,status,emergency,shutdown,ready):
         physical=options['mode']=='udp'
         if physical:
             _,calibration,endpoint=load_verified_profile(options['profile'])
+            if options['floor_step'] is not None:
+                calibration=replace(calibration,throttle_forward=options['floor_step'],throttle_limit=1.)
+            if options['steering_step'] is not None:
+                right=(options['steering_step']>128)==(calibration.steering_right>calibration.steering_center)
+                calibration=replace(calibration,steering_limit=1.,
+                                    **{'steering_right' if right else 'steering_left':options['steering_step']})
             actuator=CalibratedActuator(UdpTransport(endpoint,authorized=options['authorized'],
                                 operator_present=options['operator_present']),calibration)
         else: actuator=JournalActuator(options['journal'])
@@ -63,8 +79,12 @@ def _worker(options,controls,commands,status,emergency,shutdown,ready):
             now=time.monotonic()
             if now>=next_send:
                 supervisor.tick();next_send=now+.05
+                packet=getattr(actuator,'last_packet',None)
                 _latest(status,{'state':supervisor.state.value,'reason':supervisor.reason,
-                                'monotonic_ns':time.monotonic_ns()})
+                                'monotonic_ns':time.monotonic_ns(),
+                                'transmitted_wheel_byte':packet[9] if packet else None,
+                                'transmitted_throttle_byte':packet[10] if packet else None,
+                                'transmitted_ns':getattr(actuator,'last_sent_ns',None)})
     except Exception as exc:
         if supervisor: supervisor.stop('supervisor-process-error',fault=True)
         _latest(status,{'state':'fault','reason':f'{type(exc).__name__}: {exc}'})
@@ -84,8 +104,15 @@ def _worker(options,controls,commands,status,emergency,shutdown,ready):
 
 class ActuatorProcess:
     def __init__(self,*,journal=None,profile=None,authorized=False,operator_present=False,
-                 arm_ack='',race_duration_s=60):
+                 arm_ack='',race_duration_s=60,floor_step=None,steering_step=None):
         physical=profile is not None
+        if floor_step is not None and (type(floor_step) is not int or floor_step not in RACE_STEPS or
+                                       race_duration_s>FLOOR_STEP_LIMIT_S):
+            raise ValueError('Steps above 144 are single approved values for at most one second of driving')
+        steps={byte for side in STEERING_STEPS.values() for byte in side[1:]}
+        if steering_step is not None and (type(steering_step) is not int or steering_step not in steps or
+                                          race_duration_s>STEERING_STEP_LIMIT_S):
+            raise ValueError('Wide steering steps are single approved values for one short floor run')
         if physical:
             if not authorized or not operator_present or arm_ack!='ARM REAL CAR':
                 raise PermissionError('Physical process requires explicit authorization, presence and ARM REAL CAR')
@@ -98,7 +125,8 @@ class ActuatorProcess:
         self.emergency=self.context.Event();self.shutdown=self.context.Event();self.ready=self.context.Event()
         options={'mode':'udp' if physical else 'journal','profile':str(profile) if physical else None,
                  'journal':str(journal) if journal else None,'authorized':authorized,
-                 'operator_present':operator_present,'race_duration_s':race_duration_s}
+                 'operator_present':operator_present,'race_duration_s':race_duration_s,
+                 'floor_step':floor_step,'steering_step':steering_step}
         self.process=self.context.Process(target=_worker,args=(options,self.controls,self.commands,
                     self.status,self.emergency,self.shutdown,self.ready),name='actuator-supervisor')
         self.last_status={'state':'disarmed','reason':'not-started'}

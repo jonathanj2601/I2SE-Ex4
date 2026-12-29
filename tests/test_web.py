@@ -121,7 +121,8 @@ def test_physical_pipeline_fault_latches_with_local_video_and_journal_only(tmp_p
     source=road_video(tmp_path/'input.mp4',count=16)
     profile={name:True for name in REQUIRED_VERIFICATIONS}
     profile.update(control_mode='image',calibration_verified=False,verification_evidence={'synthetic_test':True},
-        actuator_calibration=asdict(ActuatorCalibration()),control_endpoint={'host':'172.16.11.1','port':23458})
+        actuator_calibration=asdict(ActuatorCalibration(96,128,160,128,144)),control_endpoint={'host':'172.16.11.1','port':23458})
+    profile['steering_response']={'straight_byte':118,'curvature_per_byte':.0009}  # As in a v2 profile.
     path=tmp_path/'hardware.json';path.write_text(json.dumps(profile))
     journal=tmp_path/'actuator.jsonl'
     monkeypatch.setattr('racecar.hardware.process.ActuatorProcess',lambda **_:ActuatorProcess(journal=journal))
@@ -163,3 +164,23 @@ def test_integrated_live_preview_with_untimed_first_frame_and_delayed_decode(tmp
         assert client.get('/api/frame/overlay').status_code==200
         assert client.get('/api/history').json()==[]
     assert calls==[('rtsp://192.0.2.1/live',{'allow_network':True,'open_timeout':10.,'read_timeout':5.})]
+
+
+def test_camera_only_preview_uses_explicit_roi_without_motor_permission(tmp_path,monkeypatch):
+    import json
+    import racecar.runtime as runtime_module
+    from test_camera_run import LiveCameraFixture
+    profile=tmp_path/'profile.json'
+    profile.write_text(json.dumps({'perception_horizon':.62}))
+    monkeypatch.setattr(runtime_module,'VideoReader',lambda *a,**k:LiveCameraFixture())
+    with TestClient(create_app(tmp_path,camera_source='rtsp://192.0.2.1/live',allow_network=True,
+                               physical_profile=profile)) as client:
+        assert client.post('/api/start',json={'mode':'camera-preview','duration':.7,'countdown':0,'record':False}).status_code==200
+        deadline=time.monotonic()+5
+        while time.monotonic()<deadline:
+            state=client.get('/api/status').json()
+            if state['stage'] in {'finished','fault'}: break
+            time.sleep(.025)
+        assert state['stage']=='finished',state
+        assert state['perception_horizon']==.62 and state['perception_width']==640
+        assert not state['motion_enabled'] and state['speed']==0

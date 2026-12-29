@@ -22,6 +22,12 @@ remain synthetic until physical calibration. A static camera homography is calib
 not track ground truth. The controller receives image observations and that calibration;
 world position, route coordinates, lap progress and off-track truth are evaluation only.
 
+For the real car there is a second, closer simulation, `scripts/simulate_photo_track.py`:
+it renders the camera view from photos of the real tracks and uses the measured camera
+height, delay, steering per byte and the speed loss in turns. The photos are private. It
+showed the late last turn, which was fixed before the four-lap run, but its laps were slower
+than the real ones (about 17 s against 13 s).
+
 The overview displays evaluator state and is never a navigation input. Automated tests
 verify action-dependent camera images, response delays, deterministic resets and three
 closed geometries. Benchmarks run scripts/benchmark_simulation.py and write unique

@@ -93,7 +93,9 @@ class AlignedFrameRecorder:
                         if obs.frame_id!=stamp.frame_id:
                             obs=replace(obs,frame_id=stamp.frame_id,state='predicted',confidence=min(.45,obs.confidence),
                                         reason=f'held-evidence-from-frame-{evidence_frame}',semantic=None)
-                            if not plan.command.is_valid_at(stamp.received_ns):
+                            # The held decision is normally made just after this frame
+                            # arrived. It was really sent, so only its end counts.
+                            if stamp.received_ns>=plan.command.expires_ns:
                                 plan=ControlPlan(DriveCommand.neutral(stamp.received_ns),None,0,'expired-held-command')
                     overlay=annotate(self.image_transform(frame.image),obs,plan,time_s=stamp.pts_s-first_pts,frame_id=stamp.frame_id)
                     diagnostic={field.name:getattr(obs,field.name) for field in fields(obs) if field.name!='semantic'}
