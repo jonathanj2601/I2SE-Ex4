@@ -34,7 +34,7 @@ any cloud service. After installation everything runs offline.
 ## Architecture
 
 ```mermaid
-flowchart LR
+flowchart TB
   Car["Car camera (RTSP)"] --> Acq
   File["Recorded video"] --> Acq
   Sim["Simulator camera"] --> Per
