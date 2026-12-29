@@ -2,7 +2,8 @@
 
 The detected dashes are placed on the floor (cm from the rear axle), so a sideways
 offset or a diagonal straight is a straight line, not a curve. The car's position is
-predicted to the moment a new command takes effect, using its measured motion.
+predicted to the moment a new command takes effect, using its measured motion. From
+there it compares lines the car can really drive and picks the best one in the lane.
 """
 from collections import deque
 from dataclasses import dataclass
@@ -11,9 +12,13 @@ import math
 import numpy as np
 
 from ..models import DriveCommand
-from ..perception.ground import DEFAULT_HORIZON,FOCAL
+from ..perception.ground import DEFAULT_HORIZON,FOCAL,_distances
 from ..perception.motion import AXLE_BEHIND_CAMERA_CM,CAMERA_HEIGHT_CM,moved
 from .predictive import ControlPlan
+
+HALF_LANE_CM=5.6
+# Car outline from the rear axle; from photos of the car, not measured.
+BODY_MIDDLE_CM,NOSE_CM,HALF_WIDTH_CM=2.5,6.5,1.75
 
 
 @dataclass(frozen=True)
@@ -21,19 +26,36 @@ class FloorConfig:
     max_throttle: float = 1.
     confidence_min: float = .58
     command_ttl_s: float = .15
-    # Recordings 2338-2344: command sent -> motion visible in a received frame is
-    # 0.20-0.26 s, plus about 0.05 s for processing and the 20 Hz sender.
-    delay_s: float = .28
-    # Path curvature (1/cm) at full request, and the request that drives straight.
-    # Starting values only; both are refined from measured motion within limits.
-    full_curvature: float = .055
-    straight_request: float = 0.
-    lookahead_cm: float = 13.
-    lookahead_s: float = .20
+    # Recordings 2338-2344 and 20261229: command sent -> motion visible in a received
+    # frame is 0.20-0.30 s, plus about 0.05 s for processing and the 20 Hz sender, and
+    # the wheels need a moment to turn.
+    delay_s: float = .36
+    # Curvature (1/cm) per steering byte and the byte that drives straight, relative
+    # to the center byte; recordings 20261229. Starting values only: both are refined
+    # from measured motion within limits.
+    curvature_per_byte: float = .00084
+    straight_bytes: float = -9.
+    # Bytes between the center and each end of the verified profile.
+    left_bytes: float = 32.
+    right_bytes: float = 32.
+    # Choice of the line, see `_choose`.
+    horizon_cm: float = 22.
+    horizon_s: float = .3
+    first_share: float = .4         # Part of the horizon driven with the first curvature.
+    edge_reserve_cm: float = .8     # Extra room between the car and the lane lines.
+    edge_weight: float = 6.
+    effort: float = .01
+    softness: float = .02           # Lines this close to the best one are averaged.
     steering_rate: float = 6.
     start_rate: float = 2.          # Throttle per second when starting from rest.
     recovery_rate: float = 6.       # Back to the throttle held before a short loss.
     corner_accel_cms2: float = 60.
+    # Speed hold inside the active throttle limit: the car loses about two thirds of
+    # its speed in tight turns (recordings 20261229), and the throttle then rises, at
+    # most to the limit. A car slower than this at full throttle has no room to rise.
+    cruise_cms: float = 30.
+    drive_rate: float = 1.5         # Largest change per second, as a share of the limit.
+    drive_floor: float = .4         # Lowest share while the road is seen.
     # Short loss: see `loss_progress`.
     loss_time_s: float = .80
     loss_distance_cm: float = 14.   # Floor motion measured during the loss.
@@ -43,36 +65,68 @@ class FloorConfig:
         if any(not math.isfinite(v) for v in vars(self).values()): raise ValueError('Controller parameters must be finite')
         if not 0<self.max_throttle<=1 or not 0<=self.confidence_min<=1: raise ValueError('Invalid throttle or confidence limit')
         if not 0<self.loss_time_s<=1 or not 0<self.blind_distance_cm<=self.loss_distance_cm<=15: raise ValueError('A tolerated loss must stay short')
-        if not abs(self.straight_request)<=.6 or min(self.command_ttl_s,self.full_curvature,self.lookahead_cm,
-                self.steering_rate,self.start_rate,self.recovery_rate,self.corner_accel_cms2)<=0 or not 0<=self.delay_s<=.6:
+        if not abs(self.straight_bytes)<=20 or min(self.left_bytes,self.right_bytes)<16 or min(
+                self.command_ttl_s,self.curvature_per_byte,self.horizon_cm,self.softness,self.steering_rate,
+                self.start_rate,self.recovery_rate,self.corner_accel_cms2,self.cruise_cms,self.drive_rate,
+                self.drive_floor)<=0 or not 0<=self.delay_s<=.6:
             raise ValueError('Invalid controller parameters')
 
 
 class SteeringModel:
-    """Learns curvature = gain*(request-straight) from measured motion, bounded."""
+    """Learns curvature = gain*(bytes-straight) from measured motion, bounded.
+
+    Bytes count from the center of the profile, positive to the right, so the two
+    sides may have different ranges. Internally in units of 32 bytes.
+    """
+    UNIT=32.
+
     def __init__(self,config):
-        self.start=np.array([config.full_curvature,-config.full_curvature*config.straight_request])
+        self.config=config;gain=config.curvature_per_byte*self.UNIT
+        self.start=np.array([gain,-gain*config.straight_bytes/self.UNIT])
         self.reset()
 
+    @staticmethod
+    def _prior(): return np.diag((1/.006**2,1/.006**2))
+
     def reset(self):
-        # Prior: gain within about .015/cm and straight request within about .4.
-        self.information=np.diag((1/.015**2,1/.022**2));self.vector=self.information@self.start
+        self.information=self._prior();self.vector=self.information@self.start
+
+    def bytes(self,request):
+        """Steering bytes from the center for a request between -1 and 1."""
+        return request*(self.config.right_bytes if request>0 else self.config.left_bytes)
 
     def observe(self,request,forward_cm,yaw_rad):
-        row=np.array([request,1.])*forward_cm;noise=.004+.10*abs(yaw_rad)
-        keep=math.exp(-forward_cm/80.)
-        prior=np.diag((1/.015**2,1/.022**2))
+        row=np.array([self.bytes(request)/self.UNIT,1.])*forward_cm;noise=.004+.10*abs(yaw_rad)
+        keep=math.exp(-forward_cm/80.);prior=self._prior()
         self.information=keep*self.information+(1-keep)*prior+np.outer(row,row)/noise**2
         self.vector=keep*self.vector+(1-keep)*prior@self.start+row*yaw_rad/noise**2
 
     @property
-    def gain(self): return float(np.clip(np.linalg.solve(self.information,self.vector)[0],.03,.11))
+    def gain(self):
+        """Curvature per byte."""
+        return float(np.clip(np.linalg.solve(self.information,self.vector)[0]/self.UNIT,.0005,.0016))
 
     @property
     def straight(self):
-        return float(np.clip(-np.linalg.solve(self.information,self.vector)[1]/self.gain,-.6,.6))
+        return float(np.clip(-np.linalg.solve(self.information,self.vector)[1]/self.gain,-20,20))
 
-    def curvature(self,request): return self.gain*(request-self.straight)
+    def curvature(self,request): return self.gain*(self.bytes(request)-self.straight)
+
+    def request(self,curvature):
+        """The request for a curvature, at most the end of the verified range."""
+        offset=self.straight+curvature/self.gain
+        return float(np.clip(offset/(self.config.right_bytes if offset>0 else self.config.left_bytes),-1,1))
+
+
+STRAIGHT_BYTE=119  # This car, recordings 20261229; a measured profile overrides it.
+
+
+def steering_range(calibration,straight_byte=STRAIGHT_BYTE,curvature_per_byte=FloorConfig.curvature_per_byte):
+    """FloorConfig values for a byte calibration; positive bytes turn right."""
+    center=calibration.steering_center;side=1 if calibration.steering_right>center else -1
+    return {'left_bytes':abs(calibration.steering_left-center)*calibration.steering_limit,
+            'right_bytes':abs(calibration.steering_right-center)*calibration.steering_limit,
+            'straight_bytes':float((straight_byte-center)*side),'curvature_per_byte':curvature_per_byte}
 
 
 class FloorController:
@@ -85,6 +139,7 @@ class FloorController:
         self.steering.reset()
         self.path=None;self.speed=0.;self.sent=deque(maxlen=40)
         self.previous=None;self.good_ns=None;self.lost_cm=0.;self.held=0.;self.failed=False;self.motion_measured=False
+        self.drive=self.config.max_throttle
 
     @property
     def loss_limit_s(self): return self.config.loss_time_s
@@ -180,13 +235,15 @@ class FloorController:
                 self.failed=True;return self._stop(now_ns,'track-lost')
         forward,yaw=self._pending(now_ns)
         ahead=moved(self.path,forward,yaw)
-        curvature,target=self._pursue(ahead)
-        steering=float(np.clip(self.steering.straight+curvature/self.steering.gain,-1,1))
-        throttle=cfg.max_throttle
+        curvature,target=self._choose(ahead,observation.evidence.get('half_lane_cm') or HALF_LANE_CM)
+        steering=self.steering.request(curvature)
         bend=abs(curvature)
-        allowed=math.sqrt(cfg.corner_accel_cms2/max(bend,1e-4))
         before=self.previous.throttle if self.previous else 0.
-        if self.speed>allowed and before>0: throttle=min(throttle,max(.5*cfg.max_throttle,before*allowed/self.speed))
+        wanted=min(cfg.cruise_cms,math.sqrt(cfg.corner_accel_cms2/max(bend,1e-4)))
+        if before>0:
+            change=float(np.clip(.15*(wanted-self.speed),-cfg.drive_rate,cfg.drive_rate))*dt
+            self.drive=float(np.clip(self.drive+change*cfg.max_throttle,cfg.drive_floor*cfg.max_throttle,cfg.max_throttle))
+        throttle=self.drive
         if loss==0.: self.held=throttle
         else: throttle=min(throttle,self.held*(1-.5*loss))
         if self.previous:
@@ -195,14 +252,14 @@ class FloorController:
         throttle=min(throttle,before+rate*dt)
         command=DriveCommand(steering,throttle,now_ns,now_ns+int(cfg.command_ttl_s*1e9),observation.frame_id)
         self.previous=command;self.sent.append((now_ns,steering,throttle))
-        capability=self.steering.gain
+        capability=max(1e-4,abs(self.steering.curvature(math.copysign(1.,curvature))))
         return ControlPlan(command,self._image(target,horizon),float(min(1.,bend/capability)),
-                           'floor-pursuit' if loss==0. else 'floor-pursuit-short-loss','',
+                           'floor-line' if loss==0. else 'floor-line-short-loss','',
                            None,self.speed/100,self.speed*cfg.delay_s/100,self._trajectory(steering,horizon))
 
     @staticmethod
     def _extended(path,reach):
-        """Continue a road that ends before the lookahead with its own last bend."""
+        """Continue a road that ends before the horizon with its own last bend."""
         missing=min(8.,reach-float(np.linalg.norm(path[-1])))
         if missing<=0 or len(path)<3: return path
         step=np.diff(path,axis=0);length=np.linalg.norm(step,axis=1)
@@ -216,20 +273,36 @@ class FloorController:
             angle+=bend*missing/4;points.append(points[-1]+missing/4*np.array([math.sin(angle),math.cos(angle)]))
         return np.vstack((path,points[1:]))
 
-    def _pursue(self,path):
-        """Arc from the rear axle to the road point one lookahead away."""
-        reach=self.config.lookahead_cm+self.config.lookahead_s*self.speed
-        path=self._extended(path,reach)
-        distance=np.linalg.norm(path,axis=1)
-        beyond=np.flatnonzero((distance>=reach)&(path[:,1]>0))
-        if len(beyond)==0: target=path[-1]
-        elif beyond[0]==0:
-            # The road starts farther than the lookahead: aim at its first point.
-            target=path[0]
-        else:
-            a,b=path[beyond[0]-1],path[beyond[0]];low,high=distance[beyond[0]-1],distance[beyond[0]]
-            target=a+(b-a)*(reach-low)/max(1e-6,high-low)
-        return 2*float(target[0])/max(1.,float(target@target)),target
+    def _choose(self,path,half_lane):
+        """Curvature of the best line inside the lane, within the real steering range.
+
+        Every line holds one curvature, then a second one. Staying on the dashes is
+        best where the car can turn tightly enough. Where it cannot, lines that wait
+        end up wide, so an earlier turn along the inside of the curve wins.
+        """
+        cfg=self.config;path=self._extended(path,cfg.horizon_cm)
+        along=np.r_[0,np.cumsum(np.linalg.norm(np.diff(path,axis=0),axis=1))]
+        if len(path)>12:  # Enough detail, and half the time.
+            grid=np.linspace(0,along[-1],12);path=np.column_stack([np.interp(grid,along,path[:,k]) for k in (0,1)])
+        low,high=self.steering.curvature(-1.),self.steering.curvature(1.)
+        options=np.linspace(low,high,13);first,second=(v.ravel() for v in np.meshgrid(options,options,indexing='ij'))
+        steps=12;reach=min(cfg.horizon_cm+cfg.horizon_s*self.speed,float(path[-1]@path[-1])**.5+2.);ds=reach/steps
+        # Rear axle positions; the wheels need a little time to turn.
+        bend=np.where(np.arange(steps)[None]<steps*cfg.first_share,first[:,None],second[:,None])
+        heading=np.cumsum(bend*ds,axis=1);middle=heading-bend*ds/2
+        x,z=np.cumsum(np.sin(middle),axis=1)*ds,np.cumsum(np.cos(middle),axis=1)*ds
+        # Judge the middle of the body and the nose, not only the axle.
+        cost=np.zeros(len(first));free=max(1.,half_lane-HALF_WIDTH_CM-cfg.edge_reserve_cm)
+        for ahead,weight in ((BODY_MIDDLE_CM,1.),(NOSE_CM,.3)):
+            points=np.stack((x+ahead*np.sin(heading),z+ahead*np.cos(heading)),axis=-1).reshape(-1,2)
+            away=_distances(points,path)[0].reshape(len(first),steps)
+            away=np.where(points[:,1].reshape(len(first),steps)<path[0][1],0.,away)
+            cost+=weight*((away/half_lane)**2+cfg.edge_weight*np.maximum(0,away-free)**2/half_lane**2).mean(axis=1)
+        cost+=cfg.effort*((second-first)/(high-low))**2
+        best=int(np.argmin(cost));near=cost<=cost[best]+cfg.softness
+        weight=np.exp(-(cost[near]-cost[best])/(cfg.softness/3))
+        curvature=float((first[near]*weight).sum()/weight.sum())
+        return curvature,np.array([x[best,-1],z[best,-1]])
 
     @staticmethod
     def _image(point,horizon):

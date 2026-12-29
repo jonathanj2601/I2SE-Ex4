@@ -267,7 +267,7 @@ def test_csv_keeps_a_held_command_until_it_expires():
     timeline=DecisionTimeline()
     # Decided 60 ms after frame 0 arrived, i.e. just after frame 1 arrived.
     command=DriveCommand(.4,.8,1060*ms,1210*ms)
-    timeline.publish(RoadObservation(0,'measured',.9,'dark-markings'),ControlPlan(command,None,0.,'floor-pursuit'),0.,'running')
+    timeline.publish(RoadObservation(0,'measured',.9,'dark-markings'),ControlPlan(command,None,0.,'floor-line'),0.,'running')
     writer=AlignedFrameRecorder(session,None,timeline)
     for i in (1,2,3,6):
         writer.submit(SimpleNamespace(stamp=FrameStamp(i,i*.04,(1000+40*i)*ms),duration_s=.04,

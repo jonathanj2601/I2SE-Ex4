@@ -39,23 +39,75 @@ def follow(controller,observations,start=1_000_000_000):
     return [controller.plan(o,start+i*FRAME_NS) for i,o in enumerate(observations)]
 
 
+def centered(**changes):
+    """A car that drives straight at the center byte and can turn at 16 cm to the right."""
+    return FloorController(FloorConfig(**{**dict(straight_bytes=0.,left_bytes=32.,right_bytes=74.),**changes}))
+
+
 def test_offset_and_diagonal_straights_are_not_curves():
     """The old image-space rule asked for a strong turn in both cases."""
-    controller=FloorController()
-    plans=follow(controller,[seen(STRAIGHT)]*10)
+    controller=centered();plans=follow(controller,[seen(STRAIGHT)]*10)
     assert abs(plans[-1].command.steering)<.02
     # 1.5 cm beside the middle on a straight: a gentle correction only. One frame,
     # because a repeated offset without turning would teach a steering error.
-    beside=follow(FloorController(),[seen([(1.5,z) for _,z in STRAIGHT])])[-1]
-    curve=follow(FloorController(),[seen([(z*z/28,z) for _,z in STRAIGHT])])[-1]
-    assert 0<beside.command.steering<.35 and curve.command.steering>.9
+    beside=follow(centered(),[seen([(1.5,z) for _,z in STRAIGHT])])[-1]
+    curve=follow(centered(),[seen([(z*z/28,z) for _,z in STRAIGHT])])[-1]
+    assert 0<beside.command.steering<.45 and curve.command.steering>.9
     assert plans[-1].command.throttle==1.
 
 
 def test_curves_steer_to_the_correct_side():
     for sign in (-1,1):
         road=[(sign*z*z/50,z) for _,z in STRAIGHT]
-        assert sign*follow(FloorController(),[seen(road)]*5)[-1].command.steering>.3
+        assert sign*follow(centered(),[seen(road)]*5)[-1].command.steering>.3
+
+
+def corner(radius,begins):
+    """A straight that becomes a right-hand arc."""
+    arc=np.linspace(13,34,12);road=[]
+    for along in arc:
+        angle=max(0.,along-begins)/radius
+        road.append((radius*(1-math.cos(angle)),min(along,begins)+radius*math.sin(angle)))
+    return road
+
+
+def test_a_car_with_a_wide_turning_circle_turns_in_earlier():
+    """Runs 20261229: following the dashes until the bend starts ends up wide."""
+    road=np.array(corner(14.,10.))
+    wide=centered(right_bytes=41.)._choose(road,5.6)[0]
+    tight=centered(right_bytes=90.)._choose(road,5.6)[0]
+    assert wide>.015 and wide>2*tight
+
+
+def test_a_curve_within_reach_is_not_cut():
+    """The gentle left curve of Track 1 (about 55 cm) needs no shortcut."""
+    z=np.linspace(6,34,15);road=np.column_stack((-(55-np.sqrt(55**2-z**2)),z))
+    assert centered()._choose(road,5.6)[0]==pytest.approx(-1/55,abs=.006)
+
+
+def test_each_side_uses_its_own_verified_range():
+    from racecar.control.floor import SteeringModel,steering_range
+    from racecar.hardware.transport import ActuatorCalibration
+    wire=ActuatorCalibration(steering_left=88,steering_center=118,steering_right=192,throttle_forward=144,
+                             steering_limit=1.,throttle_limit=1.)
+    model=SteeringModel(FloorConfig(**steering_range(wire,118)))
+    assert model.request(0.)==0. and model.request(.2)==1. and model.request(-.2)==-1.
+    for byte in (100,150,180):
+        request=model.request(.00084*(byte-118))
+        command=follow(FloorController(),[seen(STRAIGHT)])[0].command
+        assert wire.encode(replace(command,steering=request,throttle=0.))[9]==byte
+    # A mirrored car has its right side at the low bytes.
+    mirrored=ActuatorCalibration(steering_left=192,steering_center=128,steering_right=64)
+    assert steering_range(mirrored,119)['straight_bytes']==9
+
+
+def test_throttle_rises_when_a_turn_slows_the_car_but_never_above_the_limit():
+    controller=centered(max_throttle=.8)
+    fast=follow(controller,[seen(STRAIGHT,40.)]*40)[-1].command.throttle
+    road=[(z*z/45,z) for _,z in STRAIGHT]
+    slow=follow(controller,[seen(road,8.,8*.04/22)]*25,1_000_000_000+40*FRAME_NS)
+    assert fast<.7*.8 and slow[-1].command.throttle==pytest.approx(.8)
+    assert max(p.command.throttle for p in slow)<=.8+1e-9
 
 
 def test_short_loss_keeps_steering_and_recovers_quickly():
@@ -111,19 +163,17 @@ def test_a_run_starts_with_a_ramp_and_never_exceeds_the_limit():
 
 
 def test_steering_center_error_is_learned_from_motion():
-    """The real car drives straight at a request of about -0.33."""
+    """The car really drives straight 14 bytes left of the center, not 9."""
     controller=FloorController();yaw=0.;offset=0.;requests=[]
-    for i in range(150):
-        plan=controller.plan(seen([(-offset-z*math.tan(yaw),z) for _,z in STRAIGHT],15.,
-                                  .055*(requests[-7]+.33)*.6 if len(requests)>6 else 0.),1_000_000_000+i*FRAME_NS)
-        requests.append(plan.command.steering)
-        if len(requests)>6: yaw+=.055*(requests[-7]+.33)*.6
-        offset+=math.sin(yaw)*.6
-    assert controller.steering.straight==pytest.approx(-.33,abs=.12)
+    for i in range(200):
+        turn=.00084*32*(requests[-9]+14/32)*.6 if len(requests)>8 else 0.
+        plan=controller.plan(seen([(-offset-z*math.tan(yaw),z) for _,z in STRAIGHT],15.,turn),1_000_000_000+i*FRAME_NS)
+        requests.append(plan.command.steering);yaw+=turn;offset+=math.sin(yaw)*.6
+    assert controller.steering.straight==pytest.approx(-14,abs=3)
     assert abs(offset)<1.5
 
 
 @pytest.mark.parametrize('bad',[{'loss_distance_cm':30.},{'loss_time_s':2.},{'blind_distance_cm':20.},
-                                {'max_throttle':1.2},{'straight_request':.9},{'delay_s':float('nan')}])
+                                {'max_throttle':1.2},{'straight_bytes':40.},{'delay_s':float('nan')}])
 def test_limits_cannot_be_configured_away(bad):
     with pytest.raises(ValueError): FloorConfig(**bad)

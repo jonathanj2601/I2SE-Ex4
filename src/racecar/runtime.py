@@ -10,7 +10,7 @@ import cv2
 
 from .acquisition.video import VideoReader,validate_source
 from .control.predictive import PredictiveController,ControllerConfig
-from .control.floor import FloorConfig,FloorController
+from .control.floor import FloorConfig,FloorController,steering_range
 from .hardware.safety import SafetySupervisor,MockActuator
 from .models import DriveCommand
 from .perception.vision import RoadPerception
@@ -167,7 +167,7 @@ class RuntimeService:
                 from .hardware.process import ActuatorProcess
                 from .hardware.transport import load_verified_profile
                 from .calibration.camera import LensCalibration,Undistorter
-                profile,_,_=load_verified_profile(self.physical_profile)
+                profile,calibration,_=load_verified_profile(self.physical_profile)
                 if profile.get('control_mode','image')=='metric':
                     required={'max_speed_mps','braking_mps2','lateral_accel_mps2','wheelbase_m',
                               'max_steering_rad','response_tau_s','transport_latency_s','max_throttle'}
@@ -183,7 +183,8 @@ class RuntimeService:
                     controller=PredictiveController(config,ground)
                 else:
                     limit=min(float(profile.get('race_throttle_limit',.35)),request.get('max_throttle',.3))
-                    controller=FloorController(FloorConfig(max_throttle=limit))
+                    controller=FloorController(FloorConfig(max_throttle=limit,
+                        **steering_range(calibration,**profile.get('steering_response',{}))))
                 actuator_factory=lambda:ActuatorProcess(profile=self.physical_profile,authorized=True,
                     operator_present=self.operator_present,arm_ack=request['arm_ack'],
                     race_duration_s=min(60,request.get('duration',60)))

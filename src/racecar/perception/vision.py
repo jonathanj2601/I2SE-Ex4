@@ -621,6 +621,7 @@ class RoadPerception:
                                   'observed_road_width_m':self.metric.width if self.metric else None,
                                   'motion':asdict(moved) if moved else None,
                                   'remembered_road':road.tolist() if road is not None else None,
+                                  'half_lane_cm':self.ground.half_width*CAMERA_HEIGHT_CM if self.ground.ready else None,
                                   'horizon':self.ground.horizon},
                                  inferred_left,inferred_right)
         if valid:

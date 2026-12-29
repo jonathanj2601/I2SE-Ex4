@@ -85,6 +85,7 @@ CURVATURE_PER_BYTE,STRAIGHT_BYTE=.00084,119.
 # nothing tighter than 1/23 cm was measured, so the last value is an assumption.
 BEND,BEND_SPEED=(0.,.018,.026,.035),(1.,.93,.38,.30)
 SPEED_LAG_S,STEERING_LAG_S=.6,.08
+FIRST_MOVING_BYTE=134  # Assumed; speed above 144 is extrapolated on a straight line.
 # Car outline from the rear axle; from photos of the car, not measured.
 REAR_CM,NOSE_CM,HALF_WIDTH_CM=-1.5,6.5,1.75
 OUTLINE=np.array([(x,y) for x in np.linspace(REAR_CM,NOSE_CM,5) for y in (-HALF_WIDTH_CM,HALF_WIDTH_CM)])
@@ -97,7 +98,7 @@ def run(case):
     from racecar.perception.vision import RoadPerception
     track=Track(Path(case['photos']),case['track'],not case['ccw']);rng=np.random.default_rng(case['seed'])
     left,center,right=case['steering']
-    wire=ActuatorCalibration(steering_left=left,steering_center=center,steering_right=right,throttle_forward=144,
+    wire=ActuatorCalibration(steering_left=left,steering_center=center,steering_right=right,throttle_forward=case['throttle'],
                              throttle_deadband=4,steering_limit=1.,throttle_limit=1.)
     count=len(track.path);last=track.start() if case['start'] is None else int(case['start']/track.length*count)%count
     heading=float(np.arctan2(*track.direction[last][::-1]))
@@ -105,12 +106,12 @@ def run(case):
     vision,controller=RoadPerception(),make_controller(FloorController,wire)
     commands=[];steering=float(center);states={};v=0.;wobble=0.;full=0.
     progress=distance=0.;margins=[];worst=(9.,0.);outcome='time-limit';started=None;trace=[]
-    for frame in range(int((track.length*case['laps']/case['speed']*4+8)/DT)):
+    for frame in range(int((track.length*case['laps']/case['speed']*3+8)/DT)):
         t=frame*DT;view=np.array([np.cos(heading),np.sin(heading)])
         picture=track.picture(position+case['axle']*view,heading,rng)
         if rng.random()>=case['drop']:
             seen=vision.process(picture,frame,t);plan=controller.plan(seen,int((t+1)*1e9)+35_000_000)
-            packet=wire.encode(plan.command);commands.append((t,packet[9],(packet[10]-128)/16))
+            packet=wire.encode(plan.command);commands.append((t,packet[9],max(0.,(packet[10]-FIRST_MOVING_BYTE)/(144-FIRST_MOVING_BYTE))))
             states[seen.state]=states.get(seen.state,0)+1
             if t>1 and plan.reason=='track-lost': outcome='track-lost';break
         for part in range(4):
@@ -118,7 +119,7 @@ def run(case):
             steering+=(turn-steering)*min(1,DT/4/STEERING_LAG_S)
             wobble+=-wobble*DT/4/.5+rng.normal(0,1)*case['wobble']*np.sqrt(2*DT/4/.5)
             curvature=case['per_byte']*(steering-STRAIGHT_BYTE)+wobble
-            goal=case['speed']*throttle**2*float(np.interp(abs(curvature),BEND,[1-(1-f)*case['slowdown'] for f in BEND_SPEED]))
+            goal=case['speed']*throttle*float(np.interp(abs(curvature),BEND,[1-(1-f)*case['slowdown'] for f in BEND_SPEED]))
             v+=(goal-v)*DT/4/SPEED_LAG_S;step=max(0.,v*float(np.clip(rng.normal(1,.25),.4,1.6))*DT/4)
             heading+=curvature*step;position=position+step*np.array([np.cos(heading),np.sin(heading)]);distance+=step
         d=np.array([np.cos(heading),np.sin(heading)]);body=position+(REAR_CM+NOSE_CM)/2*d
@@ -140,8 +141,10 @@ def run(case):
             'end_at_cm':round(last/count*track.length),'travelled_cm':round(distance),'states':states}
 
 
-def make_controller(controller,calibration):
-    return controller()
+def make_controller(controller,wire):
+    from racecar.control import floor
+    if not hasattr(floor.FloorConfig,'left_bytes'): return controller()  # Older checkout.
+    return controller(floor.FloorConfig(**floor.steering_range(wire)))
 
 
 def use_source(source):
@@ -152,7 +155,8 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--photos',type=Path,default=ROOT/'local/track_photos')
     parser.add_argument('--track',type=int,nargs='+',default=[1])
-    parser.add_argument('--speed',type=float,nargs='+',default=[13.5],help='cm/s on a straight at full throttle')
+    parser.add_argument('--speed',type=float,nargs='+',default=[13.5],help='cm/s on a straight at throttle 144')
+    parser.add_argument('--throttle',type=int,default=144,help='throttle limit of the profile (byte)')
     parser.add_argument('--seed',type=int,nargs='+',default=[1])
     parser.add_argument('--laps',type=int,default=1)
     parser.add_argument('--ccw',action='store_true')
@@ -171,13 +175,13 @@ if __name__=='__main__':
     args=parser.parse_args()
     if not (args.photos/'tracks.json').is_file(): parser.error(f'Missing {args.photos/"tracks.json"} (private track photos)')
     if args.trace: args.trace.mkdir(parents=True,exist_ok=True)
-    common={k:getattr(args,k) for k in ('laps','ccw','start','delay','per_byte','wobble','slowdown','axle','drop','label')}
+    common={k:getattr(args,k) for k in ('laps','ccw','start','throttle','delay','per_byte','wobble','slowdown','axle','drop','label')}
     common|={'photos':str(args.photos),'trace':str(args.trace) if args.trace else None,
              'source':str(args.source) if args.source else None,'steering':[int(v) for v in args.steering.split(',')]}
     cases=[dict(common,track=t,speed=v,seed=s) for t,v,s in itertools.product(args.track,args.speed,args.seed)]
     with ProcessPoolExecutor(min(7,len(cases)),initializer=use_source,initargs=(common['source'],)) as pool: results=list(pool.map(run,cases))
     for r in results:
-        print(f"{r['label']:10s} track {r['track']} {'CCW' if r['ccw'] else 'CW '} {r['speed']:4.1f} cm/s seed {r['seed']}: {r['outcome']:12s} "
+        print(f"{r['label']:10s} track {r['track']} {'CCW' if r['ccw'] else 'CW '} limit {r['throttle']} seed {r['seed']}: {r['outcome']:12s} "
               f"laps {r['laps_done']:.2f} in {r['seconds']:5.1f} s ({r['cm_s']:4.1f} cm/s), car edge to line {r['margin_cm']:+.1f} cm at {r['margin_at_cm']}, "
               f"full steering {r['full_steering_s']} s, ended at {r['end_at_cm']}")
     if args.json: args.json.write_text(json.dumps(results,indent=2),encoding='utf-8')

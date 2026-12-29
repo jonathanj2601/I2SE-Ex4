@@ -58,6 +58,7 @@ class CameraRun:
                                                        'source':dict(self.reader.info),
                                                        'perception':{'width':vision.width,'horizon':vision.horizon,
                                                                      'crop_processing':vision.crop_processing},
+                                                       'controller':dict(vars(self.controller.config)),
                                                        'controller_max_throttle':self.controller.config.max_throttle})
             capture.resume()
             # Drain and record pre-roll during countdown; never accumulate three
