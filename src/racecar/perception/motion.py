@@ -44,7 +44,7 @@ class RoadMemory:
 
     def __init__(self): self.reset()
 
-    def reset(self): self.path=self.rate=None;self.travelled=self.half_cm=self.blind_s=0.
+    def reset(self): self.path=self.rate=None;self.passed=np.zeros((0,2));self.travelled=self.half_cm=self.blind_s=0.
 
     def advance(self,motion):
         if motion is None: return
@@ -59,20 +59,29 @@ class RoadMemory:
             forward,yaw=(v*motion.dt_s for v in self.rate)
         if self.path is None: return
         self.path=moved(self.path,forward,yaw);self.travelled+=forward
+        if len(self.passed): self.passed=moved(self.passed,forward,yaw)
         if self.travelled>self.LIMIT_CM: self.reset()
 
     def remember(self,path,half_cm):
-        self.path=np.asarray(path,float);self.travelled=self.blind_s=0.;self.half_cm=half_cm
+        path=np.asarray(path,float)
+        if self.path is not None and len(path)>1:
+            # Dashes now under the car show where it is in the lane. Guessing that from
+            # the nearest visible dash is up to .4 half lanes wrong inside a turn.
+            old=np.vstack((self.passed,self.path));ahead=path[1]-path[0]
+            behind=(old-path[0])@(ahead/max(1e-9,np.linalg.norm(ahead)))
+            self.passed=old[(behind<-1.)&(behind>-25.)]
+        self.path=path;self.travelled=self.blind_s=0.;self.half_cm=half_cm
 
     def nearby(self,points):
         """Indices of floor points (any order) that lie on the remembered road."""
         return np.flatnonzero(_distances(np.asarray(points,float),self.path)[0]<.30*self.half_cm)
 
-    def offset(self,dashes,edges=()):
+    def offset(self,dashes,edges=(),trail=False):
         """Sideways distance of the dashes (near to far) from the remembered road.
 
         None unless they confirm it: the nearest dash and at least half of all must
         lie on it. A single dash also needs a lane edge at a plausible distance.
+        With `trail`, the dashes already passed help to place the car in the lane.
         """
         if self.path is None or len(dashes)==0: return None
         gap,side=_distances(np.asarray(dashes,float),self.path);on=gap<.30*self.half_cm
@@ -82,11 +91,19 @@ class RoadMemory:
             if not any(.6*self.half_cm<np.median(d)<1.7*self.half_cm for d in distances): return None
         offset=float(np.median((gap*side)[on]))
         # This is weaker evidence, so the car must also be well inside the lane.
-        # Continue the road back to the car to tell.
-        start,direction=self.path[0],self.path[1]-self.path[0]
+        # Continue the road back to the car to tell. The passed dashes know better in
+        # a turn, but they rest on measured motion alone, so they never decide alone.
+        car=self._car(self.path)-offset
+        if trail and len(self.passed) and abs(car)<.95*self.half_cm:
+            car=self._car(np.vstack((self.passed,self.path)))-offset
+        return offset if abs(car)<.75*self.half_cm else None
+
+    @staticmethod
+    def _car(road):
+        start,direction=road[0],road[1]-road[0]
         back=start-direction/max(1e-9,np.linalg.norm(direction))*20
-        away,where=_distances(np.array([[0.,AXLE_BEHIND_CAMERA_CM]]),np.vstack((back,self.path)))
-        return offset if abs(float(away[0]*where[0])-offset)<.75*self.half_cm else None
+        away,where=_distances(np.array([[0.,AXLE_BEHIND_CAMERA_CM]]),np.vstack((back,road)))
+        return float(away[0]*where[0])
 
 
 class FloorMotion:

@@ -207,4 +207,6 @@ class GroundGeometry:
             gap,side=_distances(self.floor(edge,aspect),chain)
             if np.mean(side==sign)<.8 or np.std(gap)/np.mean(gap)>.35: return
             gaps.append(float(np.median(gap)))
-        if max(gaps)<1.8*min(gaps): self.half_widths.append(sum(gaps)/2)
+        # A car standing in the wide part of a turn must not widen its idea of the lane.
+        half=sum(gaps)/2
+        if max(gaps)<1.8*min(gaps) and (self.half_width is None or half<1.25*self.half_width): self.half_widths.append(half)

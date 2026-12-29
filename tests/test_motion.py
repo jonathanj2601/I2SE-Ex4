@@ -76,6 +76,18 @@ def test_remembered_road_ends_by_distance_or_unmeasured_motion():
     memory=remembered();memory.advance(Motion(.5,0.,.04,False));assert memory.path is None  # Never measured.
 
 
+def test_the_place_of_the_car_in_a_turn_comes_from_the_dashes_it_passed():
+    # Run 20261229_182946: the nearest visible dash pointed .83 half lanes beside a car inside its lane.
+    angle=np.linspace(0,1.7,18);road=np.column_stack((20*(1-np.cos(angle)),6+20*np.sin(angle)));memory=RoadMemory()
+    memory.remember(road,6.2);forward=0.
+    for _ in range(12): memory.advance(Motion(1.,.05,.04,True))
+    ahead=memory.path[memory.path[:,1]>14.];memory.remember(ahead,6.2)
+    assert memory.offset(ahead) is None and memory.offset(ahead,trail=True) is not None
+    # Measured motion alone never puts a car back that the visible dashes show outside.
+    beside=ahead-[3.,0.];memory.path=beside
+    assert memory.offset(beside,trail=True) is None
+
+
 def test_one_unreliable_motion_estimate_does_not_erase_the_road():
     # Real runs 20261229_173648 and _174357: it did, and the next frames stopped the car.
     memory=RoadMemory();memory.advance(Motion(.5,.01,.04,True));memory.remember([[0.,z] for z in range(12,30,3)],6.2)

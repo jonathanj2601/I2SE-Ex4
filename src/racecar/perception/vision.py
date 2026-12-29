@@ -38,6 +38,7 @@ class RoadPerception:
         self.width, self.horizon, self.prediction_ttl = width, horizon, prediction_ttl
         self.crop_processing=crop_processing
         self.previous = None
+        self.inked = None
         self.previous_time = None
         self.polarity = None
         self.switch_candidate = None
@@ -157,7 +158,7 @@ class RoadPerception:
             x,y,bw,bh,area=stats[label]
             if area<60 or label in used: continue
             ys,xs=np.nonzero(labels[y:y+bh,x:x+bw]==label)
-            if strength[ys+y,xs+x].mean()<ink*np.interp(centers[label][1]/h,[.62,.74],[.20,.45]): continue
+            if strength[ys+y,xs+x].mean()<ink*np.interp(centers[label][1]/h,[.62,.74,.80],[.20,.45,.65]): continue
             pick=np.linspace(0,len(xs)-1,min(200,len(xs))).astype(int)
             edge=self.ground.solid_edge(road,np.column_stack(((xs[pick]+x)/w,(ys[pick]+y)/h)),h/w,sign)
             if len(edge)>len(best): best=edge
@@ -179,6 +180,7 @@ class RoadPerception:
         if prior is None or not prior.center: return [],[],[]
         evidence=np.uint8(np.abs(contrast)>35)*255
         evidence[:y0]=0
+        if self.ground.ready and self.inked is not None: evidence[~self.inked]=0
         evidence=cv2.morphologyEx(evidence,cv2.MORPH_CLOSE,
                                 cv2.getStructuringElement(cv2.MORPH_RECT,(5,11)))
         count,labels,stats,_=cv2.connectedComponentsWithStats(evidence,8)
@@ -365,6 +367,10 @@ class RoadPerception:
         long_ids = [i for i in range(1,bn) if bs[i,cv2.CC_STAT_HEIGHT]>.18*h
                     and bs[i,cv2.CC_STAT_AREA]>.0005*w*h]
         boundary_mask |= np.isin(bl,long_ids)
+        # Outlines of pencil lines are as long as those of a lane edge, but never as dark.
+        rows=np.arange(h,dtype=np.float32)[:,None]/h
+        self.inked=cv2.dilate(strength,np.ones((5,9),np.uint8))>=ink*np.interp(rows,[.62,.74,.80],[.20,.45,.65])
+        boundary_mask &= self.inked
         center_sorted = sorted(points, key=lambda p:p[1])
         for yy in np.linspace(max(y0+5,points[-1][1]), points[0][1], 7):
             xx = np.interp(yy,[p[1] for p in center_sorted],[p[0] for p in center_sorted])
@@ -398,7 +404,7 @@ class RoadPerception:
         lane_failure=None
         # Clear dashes exactly where the road measured a moment ago must be now.
         on_road=(self.ground.ready and enough_quality and not failures and
-                 self.memory.offset(self._on_floor([(p[0]/w,p[1]/h) for p in points],h)) is not None)
+                 self.memory.offset(self._on_floor([(p[0]/w,p[1]/h) for p in points],h),trail=True) is not None)
         if self.ground.ready and len(points)>=3:
             road=[(p[0]/w,p[1]/h) for p in points]
             left,right,lane_failure=self.ground.check(road,left,right,h/w)
@@ -409,10 +415,10 @@ class RoadPerception:
                        for side,sign_ in ((left,-1),(right,1))]
                 if sides!=[left,right]: left,right,lane_failure=self.ground.check(road,*sides,h/w)
             if on_road and lane_failure and lane_failure!='vehicle-outside-lane':
-                # One odd or missing edge does not outweigh the dashes themselves.
-                # One even edge must still accompany them, and the car must be inside.
+                # Odd or missing edges do not outweigh the dashes themselves. Three of
+                # them, or two and an even edge, are enough while the car is inside.
                 sides=self.ground.regular_edges(road,left,right,h/w)
-                if any(sides): (left,right),lane_failure=sides,'';score=min(score,.68)
+                if any(sides) or len(dashes)>=3: (left,right),lane_failure=sides,'';score=min(score,.68)
         if lane_failure is not None:
             if lane_failure or not enough_quality:
                 score *= .25

@@ -113,6 +113,19 @@ def test_a_lane_twice_as_wide_on_one_side_does_not_stop_clear_dashes(learned,sid
     assert all(learned.process(f,12+i,(12+i)*.04).state=='measured' for i,f in enumerate(frames))
 
 
+def test_a_pencil_line_is_never_a_lane_edge_and_never_stops_clear_dashes(learned):
+    # Run 20261229_182946: a pencil line inside the lane took the place of the inner edge.
+    image=track(right=False);z=np.linspace(1.7,14,120);draw(image,0*z+.6*LANE,z,(165,165,165),.05)
+    # As dark as .46 of the ink here; the pencil of that run had a median of .40.
+    for i in range(30):
+        result=learned.process(image,12+i,(12+i)*.04)
+        assert result.state=='measured' and not result.right
+
+
+def test_dashes_alone_keep_the_road(learned):
+    assert all(learned.process(track(left=False,right=False),12+i,(12+i)*.04).state=='measured' for i in range(20))
+
+
 def test_lost_dashes_end_the_road_even_with_both_edges(learned):
     image=track();path=np.linspace(1.2,14,120);draw(image,0*path,path,PAPER,3*WIDTH)
     states=[learned.process(image,12+i,(12+i)*.04).state for i in range(25)]
