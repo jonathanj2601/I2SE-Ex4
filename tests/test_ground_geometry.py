@@ -61,9 +61,58 @@ def test_horizon_and_lane_scale_are_learned_from_a_straight(learned):
 def test_nothing_above_the_horizon_can_be_a_track_marking(learned):
     # Real frames 20261228_234435 #294, #295, #298: a cabinet joined the chain.
     result=drive(learned,[track(furniture=True)]*3,12)
+    assert result.state=='measured'
     assert min(y for _,y in result.center)>HORIZON
     blank=track(furniture=True);blank[round(HORIZON*360)+8:]=PAPER
     assert drive(learned,[blank]*8,15).state=='unknown'
+
+
+@pytest.mark.parametrize('phase',np.linspace(0,1,8))
+def test_every_dash_phase_stays_measured_while_driving_straight(learned,phase):
+    # A dash cut by the picture edge, or looking square, used to stop the car.
+    assert drive(learned,[track(phase=phase)],12).state=='measured'
+
+
+@pytest.mark.parametrize('offset',[-1.5,1.5])
+def test_edge_leaving_the_picture_is_expected_when_off_center(learned,offset):
+    result=drive(learned,[track(offset=offset*k/6) for k in range(1,7)]+[track(offset=offset)]*3,12)
+    assert result.state=='measured'
+
+
+@pytest.mark.parametrize('bend',[-.16,.16])
+def test_curve_with_inner_edge_outside_the_picture_is_tracked(learned,bend):
+    ramp=[track(bend=bend*k/10,phase=-.05*k) for k in range(1,11)]
+    result=drive(learned,ramp+[track(bend=bend)]*3,12)
+    assert result.state=='measured'
+    assert (result.center[-1][0]-result.center[0][0])*bend>0
+
+
+@pytest.mark.parametrize('side',[-1,1])
+def test_car_outside_its_lane_is_never_reported_as_on_track(learned,side):
+    for i,offset in enumerate(np.linspace(0,3.4,60)):
+        result=drive(learned,[track(offset=side*offset)],12+i)
+        assert offset<=LANE or result.state in {'unknown','predicted'}
+    assert drive(learned,[track(offset=side*3.4)]*6,72).state=='unknown'
+
+
+def test_missing_edge_that_should_be_visible_is_a_lost_track(learned):
+    assert drive(learned,[track(right=False)]*20,12).state!='measured'
+
+
+def test_pencil_lines_and_smudge_do_not_move_the_center(learned):
+    clean=drive(learned,[track()],12).center
+    marked=drive(learned,[track(pencil=True,smudge=True)]*3,13)
+    assert marked.state=='measured'
+    x=[np.interp([.65,.75,.88],*zip(*sorted((y,x) for x,y in c))) for c in (clean,marked.center)]
+    np.testing.assert_allclose(x[0],x[1],atol=.012)
+
+
+def test_pencil_alone_is_not_a_track():
+    image=np.full((360,640,3),PAPER,np.uint8);z=np.linspace(1.7,14,120)
+    for x in (-LANE,LANE): draw(image,0*z+x,z,(205,205,205),.10)
+    for start in np.arange(1.2,14,PITCH):
+        dash=np.linspace(start,start+DASH,6);draw(image,0*dash,dash,(205,205,205),WIDTH)
+    assert drive(RoadPerception(),[image]*6).state=='unknown'
 
 
 def test_irregular_edges_have_no_consistent_horizon():
@@ -76,3 +125,32 @@ def test_irregular_edges_have_no_consistent_horizon():
 def test_reset_forgets_the_learned_camera(learned):
     learned.reset()
     assert not learned.ground.ready and learned.ground.horizon is None
+
+
+def test_two_long_hand_drawn_dashes_carry_the_shape_of_a_bend(learned):
+    # Track 1 dashes are up to 7 cm long, so a bend shows only two of them.
+    image=np.full((360,640,3),PAPER,np.uint8);image[:round(HORIZON*360)+8]=(150,150,150)
+    path=lambda z:.10*z*z/2;z=np.linspace(1.7,6,80)
+    for side in (-1,1): draw(image,path(z)+side*LANE,z,INK,WIDTH)
+    for start in (1.75,3.4):
+        dash=np.linspace(start,start+1.25,12);draw(image,path(dash),dash,INK,WIDTH)
+    ramp=[track(bend=.10*k/8,phase=-.05*k) for k in range(1,9)]
+    result=drive(learned,ramp+[image]*4,12)
+    assert result.state=='measured' and len(result.center)>=4
+
+
+def test_solid_edge_needs_length_side_and_distance(learned):
+    ground=learned.ground;z=np.linspace(2,9,200)
+    image=lambda x,z:(camera(x,z)/(640,360))
+    road=image(np.zeros(6),np.linspace(2,8,6))
+    assert len(ground.solid_edge(road,image(0*z+LANE,z),ASPECT,1))>=4
+    assert not ground.solid_edge(road,image(0*z+LANE,z),ASPECT,-1)      # Wrong side.
+    assert not ground.solid_edge(road,image(0*z+.3*LANE,z),ASPECT,1)    # Beside the dashes.
+    assert not ground.solid_edge(road,image(0*z+3*LANE,z),ASPECT,1)     # Another lane.
+    short=np.linspace(4,4+DASH,200)
+    assert not ground.solid_edge(road,image(0*short+LANE,short),ASPECT,1)  # A dash, not an edge.
+
+
+def test_ink_color_is_locked_once_the_road_is_known(learned):
+    inverted=255-track()
+    assert drive(learned,[inverted]*6,12).state!='measured'

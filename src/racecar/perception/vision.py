@@ -111,6 +111,47 @@ class RoadPerception:
         return bool(p[:,1].max()>=.78 and np.ptp(p[:,1])>=.25 and
                     np.max(np.abs(np.polyval(fit,p[:,1])-p[:,0]))<.015)
 
+    def _dash_shapes(self,dashes,floor,labels,stats):
+        """Describe a long dash by its two ends as well as its middle.
+
+        Hand-drawn dashes can be so long that a bend shows only two of them. Their
+        ends are measured ink and carry the direction that the centers lose.
+        """
+        h,w=labels.shape;out=[]
+        for i,dash in enumerate(dashes):
+            x,y,bw,bh,_=stats[dash[3]]
+            ys,xs=np.nonzero(labels[y:y+bh,x:x+bw]==dash[3]);pixels=np.column_stack((xs+x,ys+y)).astype(float)
+            ground=self.ground.floor(pixels/(w,h),h/w)
+            heading=floor[min(i+1,len(floor)-1)]-floor[max(i-1,0)]
+            along=(ground-floor[i])@(heading/max(1e-6,np.linalg.norm(heading)))
+            low,high=np.percentile(along,[4,96])
+            ends=[dash]
+            if high-low>=.4*self.ground.half_width:
+                near,far=pixels[along<=low].mean(axis=0),pixels[along>=high].mean(axis=0)
+                ends=[(*near,*dash[2:]),dash,(*far,*dash[2:])]
+            # Rows must keep decreasing: later stages interpolate over them.
+            out += [p for p in ends if p is dash or abs(p[1]-dash[1])>=2]
+        kept=[]
+        for p in out:
+            if kept and p[1]>kept[-1][1]-1:
+                if any(p is d for d in dashes): kept.pop()
+                else: continue
+            kept.append(p)
+        return kept
+
+    def _floor_edge(self,road,labels,stats,centers,strength,ink,used,sign):
+        """Look for a missing lane edge by its place on the floor, not by image rows."""
+        h,w=labels.shape;best=[]
+        for label in range(1,len(stats)):
+            x,y,bw,bh,area=stats[label]
+            if area<60 or label in used: continue
+            ys,xs=np.nonzero(labels[y:y+bh,x:x+bw]==label)
+            if strength[ys+y,xs+x].mean()<ink*np.interp(centers[label][1]/h,[.62,.74],[.20,.45]): continue
+            pick=np.linspace(0,len(xs)-1,min(200,len(xs))).astype(int)
+            edge=self.ground.solid_edge(road,np.column_stack(((xs[pick]+x)/w,(ys[pick]+y)/h)),h/w,sign)
+            if len(edge)>len(best): best=edge
+        return best
+
     @staticmethod
     def _ink_contrast(strength,labels,stats,centers):
         """Typical contrast of the strongest near markings; 0 when there are none."""
@@ -168,6 +209,9 @@ class RoadPerception:
             x, y, bw, bh, area = stats[label]
             cx, cy = centers[label]
             near_dash=(cy>.70*h and abs(cx-.5*w)<.20*w and bw<.10*w and bh<.40*h)
+            if near_dash and self.ground.ready and self.ground.length(y/h,(y+bh)/h,h/w)>2.5:
+                # A solid lane edge under the car is far longer than any dash.
+                near_dash=False
             if (bh > .20*h or (area > .012*w*h and bh > .10*h)) and not near_dash:
                 boundary_labels.append(label)
                 continue
@@ -202,6 +246,11 @@ class RoadPerception:
             if cy>.78*h and not clipped_near:
                 moments=cv2.moments(np.uint8(component),binaryImage=True)
                 a,b,c=moments['mu20'],moments['mu02'],moments['mu11']
+                if horizon is not None:
+                    # Compare directions on the floor: perspective flattens a
+                    # forward dash until it looks square or even transverse.
+                    stretch=self.ground.forward_stretch(cy/h,h/w)
+                    b,c=b*stretch**2,c*stretch
                 anisotropy=np.hypot(a-b,2*c)/max(1e-9,a+b)
                 angle=.5*np.arctan2(2*c,a-b)
                 component_axes[label]=(np.cos(angle),np.sin(angle),anisotropy)
@@ -221,6 +270,8 @@ class RoadPerception:
         parents=np.full(len(candidates),-1,dtype=int)
         slopes=np.zeros(len(candidates));lengths=np.ones(len(candidates),dtype=int)
         gaps=np.full(len(candidates),.25*h)
+        floor=self.ground.floor(np.column_stack((xs/w,ys/h)),h/w) if self.ground.ready else None
+        floor_gaps=np.zeros(len(candidates));headings=np.zeros((len(candidates),2))
         # Vectorize all predecessor edges for a node; preserve the acyclic
         # near-to-far association without thousands of Python inner-loop calls.
         for i,(x,y,q,label) in enumerate(candidates):
@@ -235,7 +286,16 @@ class RoadPerception:
             # dense real chain into larger room/furniture blobs across a gap.
             allowed &= (areas[i]<=np.maximum(40.,2.5*areas[:i]))
             allowed &= (widths[i]<=np.maximum(8.,1.8*widths[:i]))
-            allowed &= (lengths[:i]<2)|(dy<=np.maximum(.08*h,2.5*gaps[:i]))
+            if floor is None:
+                allowed &= (lengths[:i]<2)|(dy<=np.maximum(.08*h,2.5*gaps[:i]))
+            else:
+                # In a curve distant dashes lie almost side by side in the image.
+                # Judge spacing and turning where they are regular: on the floor.
+                step=floor[i]-floor[:i];length=np.maximum(1e-6,np.linalg.norm(step,axis=1))
+                turn=(step*headings[:i]).sum(axis=1)/length
+                allowed=((dy>=2)&(length<=2.2*self.ground.half_width)&
+                         (areas[i]<=np.maximum(40.,2.5*areas[:i]))&
+                         ((lengths[:i]<2)|((length<=2.2*floor_gaps[:i])&(turn>.60))))
             safe_dy=np.maximum(dy,5)
             transition=scores[:i]+q+dy/h*5-np.abs(dx)/w*2
             distance=np.maximum(1,np.hypot(dx,dy))
@@ -249,18 +309,29 @@ class RoadPerception:
                 scores[i]=transition[parent];parents[i]=parent
                 lengths[i]=lengths[parent]+1;slopes[i]=dx[parent]/safe_dy[parent]
                 gaps[i]=dy[parent]
+                if floor is not None:
+                    floor_gaps[i]=max(length[parent],floor_gaps[parent]);headings[i]=step[parent]/length[parent]
         chain=[];node=int(np.argmax(scores))
         while node>=0:
             chain.append(node);node=parents[node]
         chain.reverse()
-        points = [candidates[i] for i in chain]
+        dashes = [candidates[i] for i in chain]
+        points = dashes
+        if floor is not None and len(dashes)>=2:
+            points=self._dash_shapes(dashes,floor[chain],labels,stats)
         span = (points[0][1]-points[-1][1])/h
-        score = float(np.clip(.35*min(1,len(points)/5)+.45*min(1,span/.30)+.20*min(1,np.mean([p[2] for p in points])/2),0,1))
+        extent,too_short=span/.30,span<.14
+        if floor is not None:
+            # A bend compresses rows, so measure the visible path on the floor.
+            path=self.ground.floor([(p[0]/w,p[1]/h) for p in points],h/w)
+            travelled=float(np.linalg.norm(np.diff(path,axis=0),axis=1).sum())/self.ground.half_width
+            extent,too_short=travelled/2,travelled<.8
+        score = float(np.clip(.35*min(1,len(points)/5)+.45*min(1,extent)+.20*min(1,np.mean([p[2] for p in points])/2),0,1))
         if previous is None and (component_contrast[points[0][3]]<35 or
                                  np.median([component_contrast[p[3]] for p in points])<30):
             score *= .25
             failures.append('weak-marking-contrast')
-        if len(points)<3 or span<.14 or points[0][1]<.70*h or points[0][2]<1.0:
+        if len(points)<3 or too_short or points[0][1]<.70*h or points[0][2]<1.0:
             score *= .25
             failures.append('weak-dashed-chain')
         left, right = [], []
@@ -289,7 +360,8 @@ class RoadPerception:
         # is in the image: a car right of center or a curve moves both together.
         # Only without two boundaries is the image center the available proxy.
         position=self._lane_position((points[0][0]/w,points[0][1]/h),left,right)
-        if (abs(points[0][0]/w-.5)>.23 if position is None else not .20<position<.80):
+        if (not (self.ground.ready and len(points)>=3) and
+                (abs(points[0][0]/w-.5)>.23 if position is None else not .20<position<.80)):
             score *= .25
             failures.append('dash-outside-lane')
         # A chain of floor texture is not sufficient evidence of a road. Require
@@ -306,7 +378,22 @@ class RoadPerception:
             partial_supported = (max(len(left),len(right))>=4 and
                                  float(np.median(disagreement))<.075 and
                                  max(disagreement)<.15)
-        if (len(left)<3 or len(right)<3) and partial_supported:
+        lane_failure=None
+        if self.ground.ready and len(points)>=3:
+            road=[(p[0]/w,p[1]/h) for p in points]
+            left,right,lane_failure=self.ground.check(road,left,right,h/w)
+            if lane_failure in {'missing-boundaries','visible-boundary-missing'}:
+                used={p[3] for p in dashes}
+                sides=[side if len(side)>=3 else
+                       self._floor_edge(road,labels,stats,centers,strength,ink,used,sign_) or side
+                       for side,sign_ in ((left,-1),(right,1))]
+                if sides!=[left,right]: left,right,lane_failure=self.ground.check(road,*sides,h/w)
+        if lane_failure is not None:
+            if lane_failure or not enough_quality:
+                score *= .25
+                failures.append(lane_failure or 'marking-quality')
+            elif min(len(left),len(right))<3: score=min(score,.68)
+        elif (len(left)<3 or len(right)<3) and partial_supported:
             score = min(score,.68)
         elif len(left)<3 or len(right)<3 or not enough_quality:
             score *= .35
@@ -324,7 +411,11 @@ class RoadPerception:
         if previous and previous.center:
             old=sorted(previous.center,key=lambda p:p[1])
             overlapping=[p for p in points if old[0][1] <= p[1]/h <= old[-1][1]]
-            if len(overlapping)>=3:
+            if self.ground.ready:
+                if len(points)>=2 and self.ground.path_shift([(p[0]/w,p[1]/h) for p in points],old,h/w)>.45:
+                    score *= .35
+                    failures.append('temporal-discontinuity')
+            elif len(overlapping)>=3:
                 error=[abs(p[0]/w-np.interp(p[1]/h,[v[1] for v in old],
                                           [v[0] for v in old])) for p in overlapping]
                 if float(np.median(error))>.10:
@@ -332,12 +423,13 @@ class RoadPerception:
                     failures.append('temporal-discontinuity')
         if score>=.5:
             aligned=[]
-            for i,point in enumerate(points):
+            for i,point in enumerate(dashes):
                 if point[1]<.78*h: continue
                 label=point[3]
                 ax,ay,anisotropy=component_axes[label]
-                before,after=points[max(0,i-1)],points[min(len(points)-1,i+1)]
+                before,after=dashes[max(0,i-1)],dashes[min(len(dashes)-1,i+1)]
                 tangent=np.array([after[0]-before[0],after[1]-before[1]])
+                if horizon is not None: tangent[1]*=self.ground.forward_stretch(point[1]/h,h/w)
                 agreement=abs(float(tangent@np.array([ax,ay])))/max(1,np.linalg.norm(tangent))
                 # A square/foreshortened dash has no reliable principal axis.
                 # The owner's real near dash has anisotropy ~.28 while its
@@ -351,10 +443,10 @@ class RoadPerception:
             # Perspective foreshortens distant longitudinal dashes until they
             # appear horizontal. Image-axis tests are meaningful only nearby.
             informative=[value for value in aligned if value is not None]
-            ambiguous_supported=(aligned and not informative and len(points)>=4 and span>=.20
+            ambiguous_supported=(lane_failure=='' or aligned and not informative and len(points)>=4 and span>=.20
                                  and enough_quality and
                                  self._corridor_supported([(p[0]/w,p[1]/h) for p in points],left,right))
-            if ((not aligned and previous is None) or
+            if ((not aligned and previous is None and lane_failure!='') or
                     informative and (not informative[0] or sum(informative)<.5*len(informative)) or
                     aligned and not informative and not ambiguous_supported):
                 score *= .25
@@ -389,15 +481,21 @@ class RoadPerception:
             contrast,edges=contrast_roi,edges_roi
         blur = float(cv2.Laplacian(gray[y0-top:],cv2.CV_32F).var())
         prior=self.previous if self.previous_time is not None and 0<=now-self.previous_time<=self.prediction_ttl else None
+        # One track does not swap ink colors mid-run. Bright halos beside dark ink
+        # must not replace the real line after the car has left its lane.
+        locked=self.polarity if self.ground.ready else None
         hypotheses = {name:self._hypothesis(contrast,sign,y0,prior,edges)
-                      for name,sign in [("light-markings",1),("dark-markings",-1)]}
+                      for name,sign in [("light-markings",1),("dark-markings",-1)]
+                      if locked in (None,name)}
         chosen = max(hypotheses,key=lambda k:hypotheses[k][0])
         if self.polarity and chosen != self.polarity and hypotheses[self.polarity][0] >= .70*hypotheses[chosen][0]:
             chosen = self.polarity
         score, points, left, right, mask, labels, selected,failures = hypotheses[chosen]
         # Acquisition needs strong near-field evidence, not a few distant room
         # edges. Tracking may use weaker evidence only after this gate succeeds.
-        if prior is None and points:
+        # Once the ground geometry is known, the lane check on the floor already
+        # establishes that this is the road under the car, also inside a curve.
+        if prior is None and points and not self.ground.ready:
             span=(points[0][1]-points[-1][1])/h
             if points[0][1]<.78*h or span<.20 or len(points)<4:
                 score *= .35
@@ -422,7 +520,9 @@ class RoadPerception:
             ordered=sorted(center,key=lambda p:p[1])
             signature=np.interp([.62,.75,.90],[p[1] for p in ordered],[p[0] for p in ordered])
             consistent=(self.pending_time is not None and 0<now-self.pending_time<=.15 and
-                        np.max(np.abs(signature-self.pending_center))<.06)
+                        (self.ground.path_shift(center,self.pending_path,h/self.width)<.25 if self.ground.ready
+                         else np.max(np.abs(signature-self.pending_center))<.06))
+            self.pending_path=ordered
             self.pending_count=self.pending_count+1 if consistent else 1
             self.pending_center,self.pending_time=signature,now
             acquiring=self.pending_count<self.acquisition_frames
@@ -439,6 +539,10 @@ class RoadPerception:
                 reason = "low-image-detail"
             inference_prior=self.previous if self.previous_time is not None and 0<=now-self.previous_time<=.5 else None
             inferred,il,ir=self._infer_between_boundaries(contrast,inference_prior,y0) if blur>=12 else ([],[],[])
+            if inferred and self.ground.ready:
+                # Row midpoints are wrong when a bend shifts one edge sideways.
+                il_ok,ir_ok,failure=self.ground.check(inferred,il,ir,h/self.width)
+                if failure or min(len(il_ok),len(ir_ok))<3: inferred=[]
             if inferred:
                 state,center,left,right="inferred",inferred,il,ir
                 score=.60+.16*min(1,(len(inferred)-4)/3)
