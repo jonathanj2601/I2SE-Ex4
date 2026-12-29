@@ -72,14 +72,38 @@ def measure(rows):
     return {k:np.array(v) for k,v in dict(t=t,s=s,yaw=yaw,speed=speed,margin=margin).items()}|{'reliable':reliable/max(1,len(rows))}
 
 
+def lap_length(path):
+    """Measured cm until the pattern of bends repeats, or None before it did.
+
+    The real car's measured turning is up to 40% too small (.62 of a full turn per lap
+    in run 20261229_180320), so laps are counted by the shape of the track. Two equal
+    halves of a lap also repeat, but turn less than a lap does.
+    """
+    s,yaw=path['s'],path['yaw'];step=2.
+    if not len(s) or s[-1]<LAP_CM[0]+60: return None
+    grid=np.arange(0,s[-1],step);way,first=np.unique(s,return_index=True);turned=np.interp(grid,way,yaw[first])
+    wide=int(12/step);bend=(turned[wide:]-turned[:-wide])/12;best=(.6,None)
+    for lag in range(int(LAP_CM[0]/step),min(int(LAP_CM[1]/step),len(bend)-int(60/step))):
+        a,b=bend[:-lag],bend[lag:]
+        if np.std(a)<.005 or np.std(b)<.005 or abs(np.median(turned[lag:]-turned[:-lag]))<.55*2*math.pi: continue
+        same=float(np.corrcoef(a,b)[0,1])
+        if same>best[0]+.03: best=(same,lag*step)  # The shortest one: two laps repeat as well.
+        elif same>best[0] and best[1] and lag*step-best[1]<30: best=(same,lag*step)
+    return best[1]
+
+
 def lap_marks(path):
     """Row index at the end of every lap: a full turn since the last mark, back on a straight.
 
-    The measured turning is up to 3% too small, so a little less than a full turn counts.
+    Used until the track repeats, see `lap_length`; then laps are counted by their length.
     """
     s,yaw=path['s'],path['yaw'];marks=[];moving=np.flatnonzero(s>1)
     if not len(moving): return 0,marks
-    start=last=int(moving[0]);side=1 if yaw[-1]>=yaw[start] else -1
+    start=last=int(moving[0])
+    if lap:=lap_length(path):
+        while s[last]+lap<=s[-1]: last=int(np.searchsorted(s,s[last]+lap));marks.append(last)
+        return start,marks
+    side=1 if yaw[-1]>=yaw[start] else -1
     for i in range(start,len(s)):
         turned=side*(yaw[i]-yaw[last]);way=s[i]-s[last]
         if way<LAP_CM[0] or turned<2*math.pi-.35: continue
