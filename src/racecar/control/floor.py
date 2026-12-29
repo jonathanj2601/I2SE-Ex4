@@ -186,7 +186,7 @@ def steering_range(calibration,straight_byte=STRAIGHT_BYTE,curvature_per_byte=Fl
     """FloorConfig values for a byte calibration; positive bytes turn right."""
     forward=abs(calibration.throttle_forward-calibration.throttle_neutral);span=forward-calibration.throttle_deadband
     # Each throttle step also asks for more speed, so that a step back really is slower.
-    curve=float(np.clip(18+(forward-16)/4,18,26))
+    curve=float(np.clip(18+(forward-16)/6.4,18,25.5))
     center=calibration.steering_center;side=1 if calibration.steering_right>center else -1
     return {'curve_cms':curve,'cruise_cms':curve+13,
             'left_bytes':abs(calibration.steering_left-center)*calibration.steering_limit,

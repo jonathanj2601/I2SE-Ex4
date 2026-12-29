@@ -160,7 +160,7 @@ def test_a_stalled_car_gets_the_limit_and_then_neutral_for_good():
 def test_a_step_back_also_lowers_the_target_speed():
     from racecar.hardware.transport import ActuatorCalibration
     goals=[steering_range(ActuatorCalibration(88,119,192,128,b,1.,1.,0,4)) for b in (144,160,192)]
-    assert [g['curve_cms'] for g in goals]==[18,22,26] and [g['throttle_span'] for g in goals]==[12,28,60]
+    assert [g['curve_cms'] for g in goals]==[18,20.5,25.5] and [g['throttle_span'] for g in goals]==[12,28,60]
 
 
 def test_a_visible_curve_slows_the_car_before_it_arrives():
