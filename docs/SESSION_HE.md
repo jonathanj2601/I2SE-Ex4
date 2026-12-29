@@ -33,6 +33,15 @@ scripts\steering_steps.cmd right
 צפוי: `git status` ריק, `"dependencies_available": true`, ובסוף `Dry run: nothing was sent`.
 אם התיקייה כבר קיימת, הודעת השגיאה של `mkdir` תקינה.
 
+   בדיקת מהירות המעבד (ב־CMD):
+
+```bat
+powershell -Command "(Get-Counter '\Processor Information(_Total)\% Processor Performance').CounterSamples.CookedValue"
+```
+
+   צפוי: 60 או יותר. אם יצא כ־17, המעבד מואט (חום או מטען חלש): השתמש במטען המקורי, תן למחשב להתקרר, ואל
+   תיסע עד שהמספר עולה.
+
 5. **סגור כל חלון CMD ישן שבו הממשק עוד רץ (Ctrl+C).** ממשק שנפתח לפני העדכון ממשיך עם הקוד הישן.
 6. סגור VLC ואת אפליקציית הרכב. הדלק את הרכב וחבר את המחשב ל־WiFi שלו.
 
