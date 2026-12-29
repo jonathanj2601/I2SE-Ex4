@@ -99,6 +99,17 @@ class RoadPerception:
         width=edges[1]-edges[0]
         return (x-edges[0])/width if width>.10 else None
 
+    @staticmethod
+    def _ink_contrast(strength,labels,stats,centers):
+        """Typical contrast of the strongest near markings; 0 when there are none."""
+        h=strength.shape[0];found=[]
+        for label in range(1,len(stats)):
+            x,y,bw,bh,area=stats[label]
+            if area<40 or centers[label][1]<.68*h: continue
+            part=labels[y:y+bh,x:x+bw]==label
+            found.append(float(strength[y:y+bh,x:x+bw][part].mean()))
+        return float(np.median(sorted(found)[-3:])) if found else 0.
+
     def _infer_between_boundaries(self,contrast,prior,y0):
         h,w=contrast.shape
         if prior is None or not prior.center: return [],[],[]
@@ -137,6 +148,7 @@ class RoadPerception:
         count, labels, stats, centers = cv2.connectedComponentsWithStats(mask, 8)
         candidates, boundary_labels, component_contrast, component_axes = [], [], {}, {}
         component_sizes={}
+        ink=self._ink_contrast(strength,labels,stats,centers)
         for label in range(1, count):
             x, y, bw, bh, area = stats[label]
             cx, cy = centers[label]
@@ -157,6 +169,9 @@ class RoadPerception:
             component = labels[y:y+bh, x:x+bw] == label
             mean_contrast=float(patch[component].mean())
             component_contrast[label]=mean_contrast
+            # Pencil guides and smudges are far fainter than the ink in the same
+            # picture. Blur legitimately weakens distant ink, so ask less there.
+            if mean_contrast<ink*np.interp(cy/h,[.62,.74],[.20,.45]): continue
             quality = min(2., mean_contrast / 75) + min(1., area / 80)
             if previous is None and mean_contrast<30:
                 continue

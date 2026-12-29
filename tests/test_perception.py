@@ -186,3 +186,13 @@ def test_dash_chain_outside_its_lane_is_rejected():
     for y in (205,222,243,270,306):
         cv2.line(image,(320+round((y-127)*.80),y),(320+round((y-115)*.80),y+12),(15,15,15),6)
     assert acquire(RoadPerception(),image).state=='unknown'
+
+
+def test_faint_pencil_and_smudges_are_not_markings():
+    model=RoadPerception()
+    strength=np.zeros((360,640),np.float32);strength[250:290,300:312]=90;strength[300:330,310:322]=85
+    strength[260:300,420:426]=22  # Pencil beside real ink.
+    count,labels,stats,centers=cv2.connectedComponentsWithStats(np.uint8(strength>14)*255,8)
+    ink=model._ink_contrast(strength,labels,stats,centers)
+    assert ink>=80 and 22<ink*.45<80
+    assert model._ink_contrast(strength*0,labels*0,stats[:1],centers[:1])==0
