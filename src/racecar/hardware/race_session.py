@@ -10,15 +10,17 @@ from pathlib import Path
 import time
 
 from ..run_report import analyze
-from .floor_run import CHECK_VALID_S,RAISED_ACK,FloorPlan,confirm_raised_stop,run_floor
+from .floor_run import CHECK_VALID_S,RAISED_ACK,FloorPlan,_recent,confirm_raised_stop,run_floor
 from .probe import STEERING_STEPS,ProbePlan,run_probe
-from .profile_v2 import THROTTLES,build,change_throttle,clean_lap_problem,save
+from .profile_v2 import STOP_CHECK_AGE_S,THROTTLES,build,change_throttle,clean_lap_problem,save
 from .steering_steps import step_side
 from .transport import load_verified_profile
 
 SECURED='WHEELS SECURED; SWITCH READY'
 MINIMUM_RIGHT=184       # Below it the end turns of Track 1 fail in simulation.
 COOLING_S=300
+SHORT_COOLING_S,SHORT_RUN_S=120,20.  # Fast loop: after a run shorter than this.
+REUSE_S=24*3600         # Fast loop: how long passed checks count.
 SLOW_MS=40.          # This check takes about 15-20 ms on the healthy laptop, 45 or more when throttled.
 TARGET_LAPS,TARGET_S=4,60.
 CAMERA='rtsp://172.16.11.1/live/ch00_1'
@@ -79,7 +81,9 @@ class Hardware:
         import threading
         import webbrowser
         import uvicorn
+        from ..runtime import request_full_speed
         from ..web.app import create_app
+        request_full_speed()
         app=create_app(self.root,camera_source=CAMERA,allow_network=True,physical_profile=profile,allow_motors=True,operator_present=True)
         runtime=app.state.runtime
         server=uvicorn.Server(uvicorn.Config(app,host='127.0.0.1',port=self.PORT,log_level='warning',timeout_graceful_shutdown=2))
@@ -171,16 +175,18 @@ class Guide:
 
     # The steps, in order
     def run(self):
-        try:
-            self.title('RACE SESSION. Type QUIT at any question to stop. It resumes later.')
-            self.processor();self.connect();self.cool();self.bench();self.steering();self.first_profile()
-            if self.state.get('raise_to'): self.raise_step()
-            while True: self.race_once();self.bench()
+        try: self.session()
         except (Leave,KeyboardInterrupt) as end:
             self.say(f"\n{end if isinstance(end,Leave) else 'Stopped. Run the same command to continue.'}")
             self.say('If any wheel is still turning, use the switch on the car.')
         except (OSError,ValueError,PermissionError,RuntimeError) as error:
             self.say(f'\nSTOPPED: {error}\nIf any wheel is still turning, use the switch on the car. Then run the same command again.')
+
+    def session(self):
+        self.title('RACE SESSION. Type QUIT at any question to stop. It resumes later.')
+        self.processor();self.connect();self.cool();self.bench();self.steering();self.first_profile()
+        if self.state.get('raise_to'): self.raise_step()
+        while True: self.race_once();self.bench()
 
     def processor(self):
         for _ in range(2):  # A program that just started may disturb one measurement.
@@ -336,3 +342,71 @@ class Guide:
     def change(self,byte,session=None):
         save(change_throttle(json.loads(self.profile.read_text(encoding='utf-8')),byte,self.floor,session),self.profile)
         self.say(f'Throttle limit is now {byte}.');self.log(f'Limit changed to {byte}.')
+
+
+class FastGuide(Guide):
+    """Laps only, with the saved v2 profile and the checks that already passed.
+
+    One confirmation here and ARM REAL CAR in the browser start each run. Raising the
+    limit still needs a clean lap and one raised STOP check for each new value.
+    """
+    def session(self):
+        self.title('FAST LAPS. Type QUIT at any question to stop.')
+        if not self.profile.is_file() or not 0<=self.clock()-self.state.get('bench_ok',0)<=REUSE_S:
+            raise Leave('No v2 profile, or no neutral and STOP check in the last 24 hours. Run scripts\\race_session.cmd first.')
+        if self.hardware.dashboard_open(): raise Leave('Another dashboard is already open. Close its window (Ctrl+C), then run the same command.')
+        while True:
+            self.cool()
+            if self.state.get('raise_to'): self.raise_step()
+            self.race_once()
+
+    def cool(self,start=False):
+        left=self.state.get('cooling_until',0)-self.clock()
+        if left<=0: return
+        self.title('COOLING BREAK. Switch the car OFF now.')
+        while (left:=self.state['cooling_until']-self.clock())>0:
+            self.say(f'  {int(left//60)}:{int(left%60):02d} left');self.sleep(min(30,left))
+
+    def race_once(self):
+        limit=self.limit();self.title(f'RUN AT THROTTLE LIMIT {limit}')
+        self.say('Car ON, laptop on its WiFi, car on the dashed line, phone filming, hand near the switch.\n'
+                 'In the browser: type ARM REAL CAR and press the start button. STOP or Escape stops the car.')
+        while self.ask('Type START : ').upper()!='START': self.say('Nothing was sent.')
+        self.keep(cooling_until=self.clock()+COOLING_S)  # Also when this window is closed during the run.
+        session=self.hardware.race(self.profile);self.keep(cooling_until=self.clock()+COOLING_S)
+        self.say('\nIf any wheel is still turning, use the switch under the car NOW.')
+        if session is None: self.say('No recording was made, so this run does not count.')
+        else: self.after(Path(session),limit)
+
+    def after(self,session,limit):
+        try: run=analyze(session)
+        except ValueError as error:  # The run ended before the motor was armed.
+            self.keep(cooling_until=self.clock()+SHORT_COOLING_S);self.say(f'The car did not start: {error}');return
+        if run['seconds']<SHORT_RUN_S: self.keep(cooling_until=self.clock()+SHORT_COOLING_S)
+        text=describe(run);self.title('RESULT');self.say(text);self.log(text)
+        verdict,why=advice(run,limit);clean=self.state.get('clean',{});index=THROTTLES.index(limit)
+        if why: self.say('\n'+why)
+        if not (problem:=clean_lap_problem(session,limit)):
+            if run['four_laps_s'] and run['four_laps_s']<=TARGET_S: self.say('\nMEASURED: 4 laps within 60 seconds. If the phone video shows them clean, you are done: type QUIT.')
+            if (run['margin_cm'] or 0)<0: self.say('\nThe estimate says a line was touched. Check the phone video before you answer.')
+            if self.ask('\nDid the WHOLE car stay between the solid lines? Y or N: ').upper()=='Y':
+                clean={**clean,str(limit):run['session']};self.keep(clean=clean);self.log(f'Clean at {limit}.')
+        choices={'S':limit}
+        if index: choices['P']=THROTTLES[index-1]
+        if index+1<len(THROTTLES) and str(limit) in clean: choices['N']=THROTTLES[index+1]
+        names={'S':'same throttle','P':'previous step','N':'next step'}
+        self.say('\n'+'\n'.join(f'  {key} = {names[key]} ({byte})' for key,byte in choices.items()))
+        if 'N' not in choices and index+1<len(THROTTLES): self.say(f'  The next step opens after a clean lap at {limit}.')
+        choice=self.ask('Your choice (Enter = same): ').upper()
+        if choice=='P' and 'P' in choices: self.change(choices['P'])
+        elif choice=='N' and 'N' in choices: self.keep(raise_to=choices['N'],clean_session=clean[str(limit)])
+
+    def raise_step(self):
+        higher=self.state['raise_to'];recording=self.root/'recordings'/self.state['clean_session']
+        checked=_recent(self.floor,lambda r:r.get('raised_stop_check') and r.get('operator_saw_stop') is True
+                        and r['plan']['throttle']==higher,STOP_CHECK_AGE_S)
+        if not checked:
+            self.say('Switch the car ON and connect the laptop to its WiFi.')
+            if not self.stop_check(higher):
+                self.keep(raise_to=None);raise Leave(f'STOP check at {higher} NOT passed. The limit was not raised. Switch the car off.')
+        self.change(higher,recording);self.keep(raise_to=None)

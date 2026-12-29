@@ -7,7 +7,7 @@ import time
 import pytest
 
 from racecar.hardware import race_session
-from racecar.hardware.race_session import COOLING_S,RAISED_ACK,SECURED,Guide,Hardware,advice
+from racecar.hardware.race_session import COOLING_S,RAISED_ACK,SECURED,FastGuide,Guide,Hardware,advice
 from racecar.hardware.transport import load_verified_profile
 from racecar.run_report import analyze
 from test_steering_steps import ORIGINAL
@@ -46,7 +46,7 @@ def test_report_counts_laps_and_measures_speed_radius_and_margin(tmp_path):
 
 class Mock:
     """Records what would have been sent."""
-    def __init__(self,root,laps=()): self.root=Path(root);self.sent=[];self.laps=list(laps);self.speed=(80.,15.)
+    def __init__(self,root,laps=(),first=0): self.first=first;self.root=Path(root);self.sent=[];self.laps=list(laps);self.speed=(80.,15.)
     def processor(self): return self.speed
     def dashboard_open(self): return False
     def probe(self,plan,endpoint,stop_after_s=None): self.sent.append(('probe',plan.wheel,plan.throttle));return {'error':None}
@@ -56,20 +56,20 @@ class Mock:
         return seen
     def race(self,profile):
         limit=load_verified_profile(profile)[1].throttle_forward;self.sent.append(('race',limit))
-        return recording(self.root/'recordings',limit,name=f'20270101_0000{len(self.sent):02d}_00000001',**self.laps.pop(0))
+        return recording(self.root/'recordings',limit,name=f'20270101_0000{self.first+len(self.sent):02d}_00000001',**self.laps.pop(0))
 
 
 @pytest.fixture
 def car(tmp_path):
     (tmp_path/'local').mkdir();(tmp_path/'local/hardware-working-car.json').write_text(json.dumps(ORIGINAL))
     clock=[time.time()];said=[]
-    def go(answers,laps=(),hardware=None):
-        replies=iter(answers);hardware=hardware or Mock(tmp_path,laps)
+    def go(answers,laps=(),hardware=None,guide=Guide,first=0):
+        replies=iter(answers);hardware=hardware or Mock(tmp_path,laps,first)
         def ask(_):
             answer=next(replies,'QUIT')
             if isinstance(answer,BaseException): raise answer
             return answer
-        guide=Guide(tmp_path,hardware,ask=ask,say=lambda text:said.append(str(text)),clock=lambda:clock[0],
+        guide=guide(tmp_path,hardware,ask=ask,say=lambda text:said.append(str(text)),clock=lambda:clock[0],
                     sleep=lambda s:clock.__setitem__(0,clock[0]+s))
         guide.run();assert next(replies,None) is None,'Unused answers: '+said[-1]
         return hardware,guide
@@ -153,6 +153,40 @@ def test_two_failures_at_144_end_the_session_and_the_goal_ends_it_too(car):
     lost={'laps':.3,'error':'RuntimeError: Persistent loss of reliable track evidence'}
     hardware,_=car([*READY,*RUN,'',*RUN],[lost,lost]);assert any('Two failures' in l for l in car.said)
     car(['','',*RUN,'CLEAN LAP'],[{'laps':4.2,'speed':25.}]);assert any('TARGET REACHED' in l for l in car.said)
+
+
+LOST={'laps':.1,'error':'RuntimeError: Persistent loss of reliable track evidence'}
+
+
+def test_fast_laps_need_one_confirmation_and_survive_failures(car):
+    car([*READY])
+    hardware,guide=car(['START','','START','S','START','P','START','QUIT'],[LOST]*4,guide=FastGuide)
+    assert hardware.sent==[('race',144)]*4 and profile(car).throttle_forward==144
+
+
+def test_fast_break_is_two_minutes_after_a_short_run_and_five_after_a_long_one(car):
+    car([*READY]);car.clock[0]+=COOLING_S
+    begin=car.clock[0];car(['START','','QUIT'],[LOST],guide=FastGuide);assert car.clock[0]-begin==pytest.approx(120)
+    begin=car.clock[0];car(['START','','START','Y','','QUIT'],[LOST|{'laps':.2},{}],guide=FastGuide,first=50)
+    assert car.clock[0]-begin==pytest.approx(120+300)
+
+
+def test_fast_steps_need_a_clean_lap_and_one_stop_check_per_new_value(car):
+    car([*READY])
+    hardware,_=car(['START','N','N','START','Y','N',RAISED_ACK,'ARM REAL CAR','STOPPED','START','P','START','Y','N','START','QUIT'],
+                   [{},{},LOST,{},LOST],guide=FastGuide)
+    assert hardware.sent==[('race',144),('race',144),('stop',148),('race',148),('race',144),('race',148)]
+
+
+def test_a_failed_stop_check_keeps_the_limit_in_fast_laps(car):
+    car([*READY]);hardware,guide=car(['START','Y','N',RAISED_ACK,'ARM REAL CAR','no'],[{}],guide=FastGuide)
+    assert profile(car).throttle_forward==144 and guide.state['raise_to'] is None and hardware.sent[-1]==('stop',148)
+
+
+def test_fast_laps_refuse_without_the_earlier_checks(car):
+    assert car([],guide=FastGuide)[0].sent==[]
+    car([*READY]);car.clock[0]+=25*3600;assert car([],guide=FastGuide)[0].sent==[]
+    car.clock[0]-=25*3600;assert car(['no','QUIT'],guide=FastGuide)[0].sent==[]  # Only START starts.
 
 
 def test_the_real_dashboard_ends_after_one_run_without_a_car(tmp_path,monkeypatch):
