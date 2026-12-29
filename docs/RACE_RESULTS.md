@@ -13,7 +13,7 @@ track loss after part of a lap. Three attempts on Track 1 on 29 December drove a
 
 With the steering and slowdown measured on 29 December, a clockwise lap at throttle 144
 takes about 45 s, but only with a right steering limit of 184 or more. Four laps in 60 s
-appear only at throttle 160 and with a smaller slowdown in turns than recorded. Track 2
+appear only from throttle 176 up, and at 192 if turns slow the car more. Track 2
 stops at about 0.4 lap. Conditions and failures: DIAGNOSIS.md. These are not physical
 results.
 

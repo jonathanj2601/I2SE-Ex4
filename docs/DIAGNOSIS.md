@@ -101,24 +101,39 @@ lost, 184 lap with 1.9 cm, 192 and 208 lap with 2.8 cm. In the gentle left curve
 stays within 1.1 cm of the dashes. Started in the left curve, the old controller also
 loses the second end turn, as in 033744.
 
-Four laps, steering 88-192, one seed each:
+Still failing: Track 2 stops at 0.43 lap, and Track 1 counter-clockwise at 0.24, there
+with the car on the line (not repeated with the speed control below).
 
-| Throttle limit | Slowdown in turns | Four laps | Margin |
-|---|---|---|---|
-| 160 | as recorded | 73 s, too slow | 1.6 cm |
-| 160 | 70% of it | 56 s | 1.6 cm |
-| 160 | 40% of it | 48 s | 2.0 cm |
-| 156 / 152 | 70% of it | 62 s / 75 s, too slow | 2.0 cm |
-| 160, right limit 184 | 70% of it | 56 s | 0.2 cm |
+## Speed control and time for four laps
 
-Still failing: at throttle 160 a longer delay (0.32-0.36 s from picture to effect
-instead of 0.28 s) lost the track in an end turn in about a third of the runs. Track 2
-still stops at 0.43 lap, and Track 1 counter-clockwise at 0.24, there with the car on
-the line.
+The controller holds a target speed measured from the floor picture: 18 cm/s in curves at
+limit 144, rising to 25.5 at 192, and 13 cm/s more on a straight. It slows down when a
+curve comes into view and until 25 cm of straight road have passed after it. The
+throttle correction learned in turns is kept apart from the one for straights.
 
-Throttle compensation: the controller holds up to 30 cm/s and raises the throttle when a
-turn slows the car, never above the profile limit. At limit 144 the car is already at the
-limit all the time, so it cannot help there.
+How turns slow the car above byte 144 is unknown. The two columns are the two simple
+possibilities that both fit the recordings at 144. One simulated lap each, times four;
+steering 88-192, delay 0.28 s, one seed:
+
+| Throttle limit | Turns cost a fixed speed | Turns cost a share of the speed |
+|---|---|---|
+| 144 | 179 s | 179 s |
+| 148 | 97 s | 128 s |
+| 152 | 75 s | 105 s |
+| 156 | 68 s | 92 s |
+| 160 | 65 s | 84 s |
+| 168 | 62 s | 72 s |
+| 176 | **58 s** | 67 s |
+| 184 | **55 s** | 62 s |
+| 192 | **52 s** | **57 s** |
+
+The smallest margin in these laps was 1.9 cm. (144 and 148 were run with an earlier speed
+table; the throttle limit, not the target, decides there.)
+
+Main risk: the change from the left curve into the second end turn. With 26 cm/s in
+curves one of four runs lost the track there at the measured delay. With 23 cm/s both
+runs passed, also at 0.32 s, but the same start failed at 0.36 s. Four laps pass this
+place four times.
 
 ## Earlier simulation, before the steering was measured
 
@@ -159,8 +174,7 @@ The motion is uneven, with peaks of 8-11 cm/s, and byte 144 was never held stead
 
 Byte 144 is probably far too slow for four laps. The starter protocol allows 0-255 with
 128 as stop and gives no reason for 144; it was this project's own bench limit. The
-owner approved steps up to 160: first in `floor_measure`, then in the v2 profile, one
-step after each clean lap.
+owner approved steps up to 192 in the v2 profile, one step after each clean lap.
 
 ## Next
 

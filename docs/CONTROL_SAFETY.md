@@ -59,14 +59,24 @@ Image-space operation requires verified camera orientation, neutral, steering/th
 
 The control packet carries steering and throttle as bytes 0-255; no protocol rule gives
 96, 160 or 144. They were this project's first bench limits. The course's starter code
-calls steering 64 and 192 "full lock", so 200 and 208 are beyond its documented range.
+calls steering 64 and 192 "full lock", so 200 and 208 are beyond its documented range;
+for throttle it only says to raise 138 slowly.
 
 - `scripts/steering_steps`: raised wheels, motor byte always 128, one approved step at a
   time, 0.8 s. The first step without extra angle, or any doubt, ends the side.
 - `floor_measure --wide-steering`: only a byte that passed that check; at most 4 s.
-- `floor_measure --above-144`: 148-160, after a raised STOP check at the same byte.
+- `floor_measure --above-144`: 148-160 on the floor, after a raised STOP check at the same
+  byte. 168-192 exist only as that raised STOP check.
 - `scripts/build_profile_v2`: writes only `local/hardware-working-car-v2.json`. The
   profile loader refuses wider bytes that are not recorded as measured, and any
-  throttle above 160. Its throttle limit rises one step after a clean recorded lap.
+  throttle above 192. Its limit rises one step (144, 148, 152, 156, 160, 168, 176, 184,
+  192) after a recorded lap without a fault, the owner's CLEAN LAP and a STOP check.
+- `scripts/race_session` orders these tools and skips no confirmation. Each run needs
+  its own arming, and a five-minute break follows it.
+
+Speed control: the throttle follows the speed measured from the floor picture. Without a
+reliable measurement it never rises, and falls to at most 144 after 0.4 s. A car clearly
+above its target coasts in neutral. No motion for 2.5 s at the limit ends the run with a
+latched fault.
 
 Watchdog, arming, freshness limits, fault latch and STOP are unchanged.
