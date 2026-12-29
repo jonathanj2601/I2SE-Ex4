@@ -1,13 +1,13 @@
 """Closed-loop laps in camera pictures rendered from photos of the real tracks.
 
-The same perception and controller as on the car drive a simulated car. Camera
-geometry, delay and steering come from the owner's recordings; the true position is
-used only for scoring. This is a simulation: it does not prove a physical lap.
+The same perception, controller and byte mapping as on the car drive a simulated car.
+Camera geometry, delay, steering per byte and the slowdown in turns come from the
+owner's recordings; the true position is used only for scoring. This is a simulation: it does not prove a physical lap.
 
 Photos are private: local/track_photos/tracks.json holds, per track, the photo, the
 four canvas corners (top-left, clockwise) and the size in cm.
 
-Usage: simulate_photo_track.py [--track 1 2] [--speed 7 15 22 30] [--laps 1] ...
+Usage: simulate_photo_track.py [--track 1 2] [--speed 13.5] [--laps 1] ...
 """
 import argparse
 from concurrent.futures import ProcessPoolExecutor
@@ -25,7 +25,7 @@ import numpy as np
 
 W,H,PX=640,360,8
 FOCAL,CAMERA_CM,HORIZON=253.,3.35,.595*H   # Measured from recordings and track sizes.
-CAMERA_AHEAD_CM=6.                         # Ahead of the rear axle; assumed.
+CAMERA_AHEAD_CM=5.                         # Ahead of the rear axle; 3.6-6.2 fits the recordings.
 DT=.04
 
 
@@ -59,6 +59,11 @@ class Track:
         filled=np.zeros_like(mask);cv2.drawContours(filled,cv2.findContours(mask,cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_NONE)[0],-1,1,-1)
         return filled
 
+    def margin(self,point):
+        """Distance (cm) to the nearer lane line; negative outside the lane."""
+        x,y=np.clip(np.int32(point*PX),0,(self.floor.shape[1]-1,self.floor.shape[0]-1))
+        return min(float(e[y,x]) for e in self.edges)*(1 if self.lane[y,x] else -1)
+
     def start(self):
         """Beginning of the longest straight."""
         d=self.direction[::4]
@@ -73,61 +78,106 @@ class Track:
         return np.clip(cv2.GaussianBlur(seen,(3,3),0)+rng.normal(0,2.5,seen.shape),0,255).astype(np.uint8)
 
 
+# Measured in recordings 20261229_033342, _033618 and _033744 at throttle 144:
+# curvature (1/cm) is close to linear in the transmitted steering byte ...
+CURVATURE_PER_BYTE,STRAIGHT_BYTE=.00084,119.
+# ... and the car slows down when it turns tightly. Speed relative to the straight;
+# nothing tighter than 1/23 cm was measured, so the last value is an assumption.
+BEND,BEND_SPEED=(0.,.018,.026,.035),(1.,.93,.38,.30)
+SPEED_LAG_S,STEERING_LAG_S=.6,.08
+# Car outline from the rear axle; from photos of the car, not measured.
+REAR_CM,NOSE_CM,HALF_WIDTH_CM=-1.5,6.5,1.75
+OUTLINE=np.array([(x,y) for x in np.linspace(REAR_CM,NOSE_CM,5) for y in (-HALF_WIDTH_CM,HALF_WIDTH_CM)])
+
+
 def run(case):
     cv2.setNumThreads(1)
     from racecar.control.floor import FloorController
+    from racecar.hardware.transport import ActuatorCalibration
     from racecar.perception.vision import RoadPerception
     track=Track(Path(case['photos']),case['track'],not case['ccw']);rng=np.random.default_rng(case['seed'])
-    count=len(track.path);last=track.start();heading=float(np.arctan2(*track.direction[last][::-1]))
-    position=track.path[last]-CAMERA_AHEAD_CM*track.direction[last]
-    vision,controller=RoadPerception(),FloorController();commands=[];steering=case['straight'];states={}
-    progress=distance=0.;margins=[];outcome='time-limit';started=None
-    for frame in range(int((track.length*case['laps']/case['speed']*2.2+6)/DT)):
+    left,center,right=case['steering']
+    wire=ActuatorCalibration(steering_left=left,steering_center=center,steering_right=right,throttle_forward=144,
+                             throttle_deadband=4,steering_limit=1.,throttle_limit=1.)
+    count=len(track.path);last=track.start() if case['start'] is None else int(case['start']/track.length*count)%count
+    heading=float(np.arctan2(*track.direction[last][::-1]))
+    position=track.path[last]-case['axle']*track.direction[last]
+    vision,controller=RoadPerception(),make_controller(FloorController,wire)
+    commands=[];steering=float(center);states={};v=0.;wobble=0.;full=0.
+    progress=distance=0.;margins=[];worst=(9.,0.);outcome='time-limit';started=None;trace=[]
+    for frame in range(int((track.length*case['laps']/case['speed']*4+8)/DT)):
         t=frame*DT;view=np.array([np.cos(heading),np.sin(heading)])
-        picture=track.picture(position+CAMERA_AHEAD_CM*view,heading,rng)
+        picture=track.picture(position+case['axle']*view,heading,rng)
         if rng.random()>=case['drop']:
             seen=vision.process(picture,frame,t);plan=controller.plan(seen,int((t+1)*1e9)+35_000_000)
-            commands.append((t,plan.command.steering,plan.command.throttle));states[seen.state]=states.get(seen.state,0)+1
+            packet=wire.encode(plan.command);commands.append((t,packet[9],(packet[10]-128)/16))
+            states[seen.state]=states.get(seen.state,0)+1
             if t>1 and plan.reason=='track-lost': outcome='track-lost';break
         for part in range(4):
-            due=[c for c in commands[-25:] if c[0]<=t+part*DT/4-case['delay']];_,turn,throttle=due[-1] if due else (0,0.,0.)
-            steering+=(turn-steering)*min(1,DT/4/.08);request=steering-case['straight']
-            curvature=request*(case['right'] if request>0 else case['left'])
-            step=case['speed']*throttle**2*float(np.clip(rng.normal(1,.25),.4,1.6))*DT/4  # Uneven, as recorded.
+            due=[c for c in commands[-25:] if c[0]<=t+part*DT/4-case['delay']];_,turn,throttle=due[-1] if due else (0,float(center),0.)
+            steering+=(turn-steering)*min(1,DT/4/STEERING_LAG_S)
+            wobble+=-wobble*DT/4/.5+rng.normal(0,1)*case['wobble']*np.sqrt(2*DT/4/.5)
+            curvature=case['per_byte']*(steering-STRAIGHT_BYTE)+wobble
+            goal=case['speed']*throttle**2*float(np.interp(abs(curvature),BEND,[1-(1-f)*case['slowdown'] for f in BEND_SPEED]))
+            v+=(goal-v)*DT/4/SPEED_LAG_S;step=max(0.,v*float(np.clip(rng.normal(1,.25),.4,1.6))*DT/4)
             heading+=curvature*step;position=position+step*np.array([np.cos(heading),np.sin(heading)]);distance+=step
-        body=position+CAMERA_AHEAD_CM/2*np.array([np.cos(heading),np.sin(heading)])
+        d=np.array([np.cos(heading),np.sin(heading)]);body=position+(REAR_CM+NOSE_CM)/2*d
         nearest=int(np.argmin(((track.path-body)**2).sum(axis=1)));moved=(nearest-last+count//2)%count-count//2
         if abs(moved)<count//5: progress+=moved/count;last=nearest
-        x,y=np.clip(np.int32(body*PX),0,(track.floor.shape[1]-1,track.floor.shape[0]-1))
-        margins.append(min(e[y,x] for e in track.edges)*(1 if track.lane[y,x] else -1))
+        outline=position+OUTLINE[:,:1]*d+OUTLINE[:,1:]*np.array([-d[1],d[0]])
+        whole=min(track.margin(p) for p in outline);margins.append(track.margin(body));full+=DT*(turn in (left,right))
+        if whole<worst[0]: worst=(whole,nearest/count*track.length)
+        trace.append((t,*position,heading,steering,v,whole))
         if started is None and distance>1: started=t
         if margins[-1]<-3: outcome='off-track';break
+        if started is None and t>6: outcome='no-start';break
         if progress>=case['laps']: outcome='FINISHED';break
     seconds=max(DT,t-(started or 0))
+    if outcome=='FINISHED' and worst[0]<0: outcome='line-crossed'
+    if case['trace']: np.save(Path(case['trace'])/f"t{case['track']}_{case['label']}_v{case['speed']:g}_s{case['seed']}.npy",np.array(trace))
     return {**case,'outcome':outcome,'laps_done':round(progress,2),'seconds':round(seconds,1),'cm_s':round(distance/seconds,1),
-            'smallest_margin_cm':round(float(min(margins)),1),'states':states}
+            'margin_cm':round(float(worst[0]),1),'margin_at_cm':round(worst[1]),'full_steering_s':round(full,1),
+            'end_at_cm':round(last/count*track.length),'travelled_cm':round(distance),'states':states}
+
+
+def make_controller(controller,calibration):
+    return controller()
+
+
+def use_source(source):
+    if source: sys.path.insert(0,str(Path(source)/'src'))
 
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--photos',type=Path,default=ROOT/'local/track_photos')
     parser.add_argument('--track',type=int,nargs='+',default=[1])
-    parser.add_argument('--speed',type=float,nargs='+',default=[7.,15.,22.,30.],help='cm/s at full throttle')
+    parser.add_argument('--speed',type=float,nargs='+',default=[13.5],help='cm/s on a straight at full throttle')
     parser.add_argument('--seed',type=int,nargs='+',default=[1])
     parser.add_argument('--laps',type=int,default=1)
     parser.add_argument('--ccw',action='store_true')
-    parser.add_argument('--delay',type=float,default=.28,help='seconds from picture to visible effect')
-    parser.add_argument('--straight',type=float,default=-.33,help='request at which the car drives straight')
-    parser.add_argument('--right',type=float,default=.060,help='curvature (1/cm) per unit request')
-    parser.add_argument('--left',type=float,default=.050)
-    parser.add_argument('--drop',type=float,default=0.,help='share of lost frames')
+    parser.add_argument('--start',type=float,help='cm along the dashed line; default: start of the longest straight')
+    parser.add_argument('--steering',default='96,128,160',help='profile bytes: left,center,right')
+    parser.add_argument('--delay',type=float,default=.28,help='seconds from picture to the first effect')
+    parser.add_argument('--per-byte',type=float,default=CURVATURE_PER_BYTE,help='curvature (1/cm) per steering byte')
+    parser.add_argument('--wobble',type=float,default=.0025,help='slow random curvature (1/cm), as recorded')
+    parser.add_argument('--slowdown',type=float,default=1.,help='share of the recorded slowdown in turns')
+    parser.add_argument('--axle',type=float,default=CAMERA_AHEAD_CM,help='camera ahead of the rear axle, cm')
+    parser.add_argument('--drop',type=float,default=.05,help='share of lost frames')
+    parser.add_argument('--label',default='run')
+    parser.add_argument('--source',type=Path,help='test the racecar package of another checkout')
     parser.add_argument('--json',type=Path)
+    parser.add_argument('--trace',type=Path,help='folder for the driven paths')
     args=parser.parse_args()
     if not (args.photos/'tracks.json').is_file(): parser.error(f'Missing {args.photos/"tracks.json"} (private track photos)')
-    common={k:getattr(args,k) for k in ('laps','ccw','delay','straight','right','left','drop')}|{'photos':str(args.photos)}
+    if args.trace: args.trace.mkdir(parents=True,exist_ok=True)
+    common={k:getattr(args,k) for k in ('laps','ccw','start','delay','per_byte','wobble','slowdown','axle','drop','label')}
+    common|={'photos':str(args.photos),'trace':str(args.trace) if args.trace else None,
+             'source':str(args.source) if args.source else None,'steering':[int(v) for v in args.steering.split(',')]}
     cases=[dict(common,track=t,speed=v,seed=s) for t,v,s in itertools.product(args.track,args.speed,args.seed)]
-    with ProcessPoolExecutor(min(7,len(cases))) as pool: results=list(pool.map(run,cases))
+    with ProcessPoolExecutor(min(7,len(cases)),initializer=use_source,initargs=(common['source'],)) as pool: results=list(pool.map(run,cases))
     for r in results:
-        print(f"track {r['track']} {'CCW' if r['ccw'] else 'CW '} {r['speed']:4.0f} cm/s seed {r['seed']}: {r['outcome']:10s} "
-              f"laps {r['laps_done']:.2f} in {r['seconds']:5.1f} s, smallest margin {r['smallest_margin_cm']:+.1f} cm {r['states']}")
+        print(f"{r['label']:10s} track {r['track']} {'CCW' if r['ccw'] else 'CW '} {r['speed']:4.1f} cm/s seed {r['seed']}: {r['outcome']:12s} "
+              f"laps {r['laps_done']:.2f} in {r['seconds']:5.1f} s ({r['cm_s']:4.1f} cm/s), car edge to line {r['margin_cm']:+.1f} cm at {r['margin_at_cm']}, "
+              f"full steering {r['full_steering_s']} s, ended at {r['end_at_cm']}")
     if args.json: args.json.write_text(json.dumps(results,indent=2),encoding='utf-8')
