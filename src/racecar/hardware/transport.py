@@ -73,6 +73,13 @@ def load_verified_profile(path):
     if profile.get('control_mode','image')=='metric' and profile.get('calibration_verified') is not True:
         raise PermissionError('Metric control requires verified lens, ground and dynamics calibration')
     calibration=ActuatorCalibration(**profile['actuator_calibration'])
+    # Wider ranges than the bench check exist only in a profile built from measurements.
+    limits=profile.get('measured_limits') or {}
+    wide=[b for b in (calibration.steering_left,calibration.steering_right) if not 96<=b<=160]
+    if any(b not in limits.get('steering_bytes',()) for b in wide):
+        raise PermissionError('Steering beyond 96-160 needs a profile built by scripts/build_profile_v2')
+    if calibration.throttle_forward>160 or calibration.throttle_forward>144 and calibration.throttle_forward not in limits.get('throttle_bytes',()):
+        raise PermissionError('Throttle above 144 needs a profile built by scripts/build_profile_v2, at most 160')
     endpoint=profile.get('control_endpoint',{})
     address=ipaddress.ip_address(endpoint['host']);port=endpoint['port']
     if (address.version!=4 or not address.is_private or address.is_loopback or address.is_multicast

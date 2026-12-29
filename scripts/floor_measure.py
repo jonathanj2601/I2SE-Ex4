@@ -1,7 +1,6 @@
 """Operator-run floor measurement of turning radius and speed. Dry-run by default."""
 from datetime import datetime
 import argparse
-from dataclasses import replace
 import json
 from pathlib import Path
 import sys
@@ -9,7 +8,7 @@ import sys
 root=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(root/'src'))
 from racecar.hardware.floor_run import (FLOOR_ACK,RAISED_ACK,FloorPlan,confirm_raised_stop,
-                                        missing_step_evidence,normalized,run_floor)
+                                        missing_step_evidence,normalized,opened,run_floor)
 from racecar.hardware.transport import load_verified_profile
 
 
@@ -21,19 +20,19 @@ def key_pressed():
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description='One short fixed-byte floor run. Without --execute nothing is sent.')
     parser.add_argument('--profile',type=Path,default=root/'local/hardware-working-car.json')
-    parser.add_argument('--wheel',type=int,default=128,help='96 (full left) to 160 (full right)')
+    parser.add_argument('--wheel',type=int,default=128,help='96 (left) to 160 (right); farther only with --wide-steering')
     parser.add_argument('--throttle',type=int,default=140,help='128 to 144; higher only with --above-144')
     parser.add_argument('--seconds',type=float,default=1.,help='motor time, up to 4 seconds')
     parser.add_argument('--execute',action='store_true')
     parser.add_argument('--above-144',action='store_true',help='opt in to one approved step: 148, 152, 156 or 160; at most 1 second')
+    parser.add_argument('--wide-steering',action='store_true',help='opt in to a steering step verified by steering_steps')
     parser.add_argument('--raised-stop-check',action='store_true',help='wheels off the floor; STOP is sent halfway through')
     args=parser.parse_args()
     folder=root/'reports/floor_runs'
     try:
-        plan=FloorPlan(args.wheel,args.throttle,args.seconds,args.above_144)
+        plan=FloorPlan(args.wheel,args.throttle,args.seconds,args.above_144,args.wide_steering)
         _,calibration,_=load_verified_profile(args.profile)
-        if plan.above_144: calibration=replace(calibration,throttle_forward=plan.throttle,throttle_limit=1.)
-        steering,throttle=normalized(plan,calibration)
+        steering,throttle=normalized(plan,opened(plan,calibration))
     except (OSError,ValueError,PermissionError) as exc: parser.error(str(exc))
     missing='' if args.raised_stop_check else missing_step_evidence(plan,folder)
     print(json.dumps({'dry_run':not args.execute,**vars(plan),'raised_stop_check':args.raised_stop_check,

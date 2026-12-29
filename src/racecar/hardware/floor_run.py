@@ -11,6 +11,7 @@ import time
 
 from ..models import DriveCommand
 from .process import FLOOR_STEPS,ActuatorProcess
+from .steering_steps import STEERING_STEPS,allowed,side_of
 from .transport import load_verified_profile
 
 SETTLE_S=.30  # Wheels turn to the requested angle before the motor starts.
@@ -25,9 +26,13 @@ class FloorPlan:
     throttle: int=140
     seconds: float=1.
     above_144: bool=False  # Explicit opt-in to one approved step.
+    wide_steering: bool=False  # Explicit opt-in to a raised-wheel verified step.
 
     def __post_init__(self):
-        if type(self.wheel) is not int or not 96<=self.wheel<=160:
+        if self.wide_steering:
+            if type(self.wheel) is not int or self.wheel not in STEERING_STEPS[side_of(self.wheel)][1:]:
+                raise ValueError('Wide steering has only the approved steps 168-208 right and 88-64 left')
+        elif type(self.wheel) is not int or not 96<=self.wheel<=160:
             raise ValueError('Floor runs stay inside the verified steering range 96-160')
         if self.above_144:
             if type(self.throttle) is not int or self.throttle not in FLOOR_STEPS:
@@ -59,16 +64,27 @@ def normalized(plan,calibration):
     return steering,throttle
 
 
-def _recent(folder,test):
+def _recent(folder,test,age_s=CHECK_VALID_S):
     for path in sorted(Path(folder).glob('*.json'),reverse=True):
         try: result=json.loads(path.read_text(encoding='utf-8'))
         except (OSError,ValueError): continue
-        if 0<=time.time()-result.get('finished_unix_s',0)<=CHECK_VALID_S and test(result): return True
+        if 0<=time.time()-result.get('finished_unix_s',0)<=age_s and test(result): return True
     return False
 
 
-def missing_step_evidence(plan,folder):
+def opened(plan,calibration):
+    """The verified calibration, extended only by the steps this plan opted in to."""
+    if plan.above_144: calibration=replace(calibration,throttle_forward=plan.throttle,throttle_limit=1.)
+    if plan.wide_steering:
+        end='steering_right' if (plan.wheel>128)==(calibration.steering_right>calibration.steering_center) else 'steering_left'
+        calibration=replace(calibration,**{end:plan.wheel},steering_limit=1.)
+    return calibration
+
+
+def missing_step_evidence(plan,folder,steering_folder=None):
     """What must happen before this step may drive on the floor; '' when allowed."""
+    if plan.wide_steering and not allowed(steering_folder or Path(folder).parent/'steering_steps',plan.wheel):
+        return f'Verify {plan.wheel} with raised wheels first (scripts\\steering_steps.cmd {side_of(plan.wheel)})'
     if not plan.above_144: return ''
     if not _recent(folder,lambda r:r.get('raised_stop_check') and r.get('operator_saw_stop') is True
                    and r['plan']['throttle']==plan.throttle):
@@ -87,6 +103,7 @@ def run_floor(plan,report,*,profile=None,calibration=None,journal=None,floor_ack
     With `raised_stop_check` the wheels are off the floor and STOP is pressed by
     this function halfway through; the operator then reports what the wheels did.
     """
+    if raised_stop_check and plan.wide_steering: raise ValueError('The STOP check keeps the wheels near straight')
     if journal is None:
         if floor_ack!=(RAISED_ACK if raised_stop_check else FLOOR_ACK) or arm_ack!='ARM REAL CAR':
             raise PermissionError('A floor run requires a clear floor, a reachable switch and deliberate arming')
@@ -94,10 +111,10 @@ def run_floor(plan,report,*,profile=None,calibration=None,journal=None,floor_ack
     if not raised_stop_check:
         missing=missing_step_evidence(plan,Path(report).parent)
         if missing: raise PermissionError(missing)
-    if plan.above_144: calibration=replace(calibration,throttle_forward=plan.throttle,throttle_limit=1.)
-    steering,throttle=normalized(plan,calibration)
+    steering,throttle=normalized(plan,opened(plan,calibration))
     # The supervisor process also ends the run by itself if this process hangs.
-    options={'race_duration_s':SETTLE_S+plan.seconds+.25,'floor_step':plan.throttle if plan.above_144 else None}
+    options={'race_duration_s':SETTLE_S+plan.seconds+.25,'floor_step':plan.throttle if plan.above_144 else None,
+             'steering_step':plan.wheel if plan.wide_steering else None}
     process=(ActuatorProcess(journal=journal,**options) if journal is not None else
              ActuatorProcess(profile=profile,authorized=True,operator_present=True,arm_ack=arm_ack,**options))
     outcome='completed';sent=[];moving_s=0.

@@ -12,6 +12,11 @@ import threading
 from .protocol import build_packet
 from .transport import UdpTransport
 
+# Owner-approved raised-wheel steering steps, motor always neutral. The packet field
+# accepts 0-255. The course's starter code calls 64 and 192 "full lock"; 200 and 208
+# are beyond it, so they are only reachable while each step still turned farther.
+STEERING_STEPS={'right':(160,168,176,184,192,200,208),'left':(96,88,80,72,64)}
+
 
 @dataclass(frozen=True)
 class ProbePlan:
@@ -19,8 +24,15 @@ class ProbePlan:
     throttle: int=128
     duration_s: float=.20
     watchdog_gap_s: float=0.
+    previous_wheel: int|None=None  # Steering step: show this byte first, then `wheel`.
 
     def __post_init__(self):
+        if self.previous_wheel is not None:
+            pairs={pair for steps in STEERING_STEPS.values() for pair in zip(steps,steps[1:])}
+            if (self.previous_wheel,self.wheel) not in pairs: raise ValueError('Only the next approved steering step exists')
+            if self.throttle!=128 or self.watchdog_gap_s or not 0<self.duration_s<=.8:
+                raise ValueError('Steering steps keep the motor neutral and last at most 0.8 s')
+            return
         if type(self.wheel) is not int or not 64<=self.wheel<=192:
             raise ValueError('Secured-wheel steering probe must stay within starter range 64–192')
         if type(self.throttle) is not int or not 128<=self.throttle<=144:
@@ -61,12 +73,14 @@ def _probe_worker(plan,endpoint,journal,report,stop,stop_after_s=None,disconnect
             transport=JournalTransport()
         else: transport=UdpTransport(endpoint,authorized=True,operator_present=True)
         parent=mp.parent_process()
-        for phase,duration,packet in [('initial-neutral',.15,build_packet()),
+        before=([] if plan.previous_wheel is None else
+                [('previous-step',plan.duration_s,build_packet(plan.previous_wheel,128))])
+        for phase,duration,packet in [('initial-neutral',.15,build_packet()),*before,
                 ('bounded-pulse',plan.duration_s,build_packet(plan.wheel,plan.throttle)),
                 ('watchdog-no-transmissions',plan.watchdog_gap_s,None)]:
             events.append({'phase':phase,'time_ns':time.monotonic_ns()})
             if not journal:
-                print({'initial-neutral':'שלב neutral', 'bounded-pulse':'שלב פולס קצוב',
+                print({'initial-neutral':'שלב neutral','previous-step':'הבית הקודם','bounded-pulse':'שלב פולס קצוב',
                        'watchdog-no-transmissions':'שלב ללא שידור — צפה בעצירה'}[phase],flush=True)
             deadline=time.monotonic()+duration
             next_send=0.
