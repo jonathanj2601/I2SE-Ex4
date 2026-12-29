@@ -24,7 +24,7 @@ if __name__=='__main__':
     parser.add_argument('--throttle',type=int,default=140,help='128 to 144; higher only with --above-144')
     parser.add_argument('--seconds',type=float,default=1.,help='motor time, up to 4 seconds')
     parser.add_argument('--execute',action='store_true')
-    parser.add_argument('--above-144',action='store_true',help='opt in to one approved step, at most 1 second: 152 or 160, or up to 192 with --raised-stop-check')
+    parser.add_argument('--above-144',action='store_true',help='opt in to the approved step 152, at most 1 second')
     parser.add_argument('--wide-steering',action='store_true',help='opt in to a steering step verified by steering_steps')
     parser.add_argument('--raised-stop-check',action='store_true',help='wheels off the floor; STOP is sent halfway through')
     args=parser.parse_args()

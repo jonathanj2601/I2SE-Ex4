@@ -121,8 +121,7 @@ def test_throttle_limit_rises_one_step_after_a_clean_lap_and_a_stop_check(tmp_pa
     def stop_check(byte,seen=True,age=0):
         (tmp_path/f'a{byte}.json').write_text(json.dumps({'raised_stop_check':True,'operator_saw_stop':seen,'plan':{'throttle':byte},'finished_unix_s':time.time()-age}))
     step=lambda byte,s=session:profile_v2.change_throttle(profile,byte,tmp_path,s)
-    stop_check(160)
-    with pytest.raises(PermissionError,match='one step'): step(160)
+    with pytest.raises(ValueError): step(160)
     for options in (dict(seen=False),dict(age=25*3600)):
         stop_check(152,**options)
         with pytest.raises(PermissionError,match='STOP check'): step(152)
@@ -131,10 +130,16 @@ def test_throttle_limit_rises_one_step_after_a_clean_lap_and_a_stop_check(tmp_pa
     for change,text in (({'error':'lost'},'fault'),({'throttle_limit':140},'not 144'),({'laps':0},'full lap'),({'mode':'camera-preview'},'physical')):
         run.clear();run.update(good|change)
         with pytest.raises(PermissionError,match=text): step(152)
-    # Every approved step, in order, up to 192 and not beyond.
-    for byte in (152,160,168,176,184,192):
-        run.clear();run.update(good|{'throttle_limit':profile['actuator_calibration']['throttle_forward']});stop_check(byte);profile=step(byte)
-    path=tmp_path/'v2.json';profile_v2.save(profile,path);assert load_verified_profile(path)[1].throttle_forward==192
-    for byte in (164,200):
+    # 152 and not beyond; from there only the target speed rises, one step at a time.
+    run.clear();run.update(good);stop_check(152)
+    with pytest.raises(PermissionError,match='only at throttle'): profile_v2.change_speed(profile,(28,20),session)
+    profile=step(152);path=tmp_path/'v2.json';profile_v2.save(profile,path);assert load_verified_profile(path)[1].throttle_forward==152
+    for byte in (160,192,200):
         with pytest.raises(ValueError): step(byte)
-    assert profile_v2.change_throttle(profile,184,tmp_path)['actuator_calibration']['throttle_forward']==184
+    with pytest.raises(PermissionError,match='144, not 152'): profile_v2.change_speed(profile,(28,20),session)
+    run.update(throttle_limit=152)
+    with pytest.raises(PermissionError,match='one step'): profile_v2.change_speed(profile,(29,21),session)
+    with pytest.raises(ValueError): profile_v2.change_speed(profile,(40,30),session)
+    faster=profile_v2.change_speed(profile,(28,20),session);assert faster['target_speed_cms']==[28,20]
+    assert profile_v2.change_speed(faster,(26,18))['target_speed_cms']==[26,18]
+    assert profile_v2.change_throttle(profile,144,tmp_path)['actuator_calibration']['throttle_forward']==144

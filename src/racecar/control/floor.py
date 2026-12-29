@@ -30,10 +30,10 @@ class FloorConfig:
     max_throttle: float = 1.
     confidence_min: float = .58
     command_ttl_s: float = .15
-    # Recordings 2338-2344 and 20261229: command sent -> motion visible in a received
-    # frame is 0.20-0.30 s, plus about 0.05 s for processing and the 20 Hz sender, and
-    # the wheels need a moment to turn.
-    delay_s: float = .36
+    # Command planned -> turning visible in a received frame. Runs 20261229_180320 and
+    # _185433: 0.18-0.20 s after the packet, which waits about 0.03 s for the sender.
+    # Assuming .36 made the wheels swing from end to end above 30 cm/s.
+    delay_s: float = .28
     # Curvature (1/cm) per steering byte and the byte that drives straight, relative
     # to the center byte; recordings 20261229. Starting values only: both are refined
     # from measured motion within limits.
@@ -47,18 +47,28 @@ class FloorConfig:
     horizon_s: float = .3
     first_share: float = .4         # Part of the horizon driven with the first curvature.
     edge_reserve_cm: float = .8     # Extra room between the car and the lane lines.
+    speed_reserve_s: float = .15    # ... and more of it per cm/s above `calm_cms`.
     edge_weight: float = 6.
     effort: float = .01
+    view_weight: float = 10.        # Pointing more than `view_lag` rad away from the road.
+    view_lag: float = .1
     softness: float = .02           # Lines this close to the best one are averaged.
     steering_rate: float = 6.
+    # On a straight the car aims at a point ahead, see `_aim`: the faster, the farther and
+    # gentler, and above `calm_cms` with slower wheels. A turn in view gets the full
+    # authority back. A hand-drawn line is no better than `soft_cm`.
+    calm_cms: float = 14.
+    aim_cm: float = 14.
+    aim_s: float = .6
+    soft_cm: float = .7
+    outward: float = .03            # Curvature (1/cm) away from a turn in view, at `outward_cms`.
+    outward_cms: float = 20.
     start_rate: float = 2.          # Throttle per second when starting from rest.
     recovery_rate: float = 6.       # Back to the throttle held before a short loss.
-    # Speed, see `SpeedHold`: on a straight, and as soon as a real curve is in view.
-    # `steering_range` sets the curve speed from the throttle step of the profile. A
-    # clear straight gets the whole active limit up to its braking point.
-    cruise_cms: float = 60.
-    curve_cms: float = 12.5
-    brake_cms2: float = 15.         # Slowing that is planned for; the recorded car slows faster.
+    # Speed, see `SpeedHold` and `SPEED_STEPS`: on a straight, and in a real curve.
+    cruise_cms: float = 26.
+    curve_cms: float = 18.
+    brake_cms2: float = 10.         # Run 20261229_185433 slowed from 33 to 23 in a second.
     brake_reserve_cm: float = 3.
     throttle_dead: float = 4.       # Throttle bytes above neutral at the smallest request ...
     throttle_span: float = 12.      # ... and from there to the active limit.
@@ -74,7 +84,7 @@ class FloorConfig:
         if not 0<self.max_throttle<=1 or not 0<=self.confidence_min<=1: raise ValueError('Invalid throttle or confidence limit')
         if not 0<self.loss_time_s<=1 or not 0<self.blind_distance_cm<=self.loss_distance_cm<=15: raise ValueError('A tolerated loss must stay short')
         if not abs(self.straight_bytes)<=20 or min(self.left_bytes,self.right_bytes)<16 or min(
-                self.command_ttl_s,self.curvature_per_byte,self.horizon_cm,self.softness,self.steering_rate,
+                self.command_ttl_s,self.curvature_per_byte,self.horizon_cm,self.aim_cm,self.softness,self.steering_rate,self.calm_cms,self.soft_cm,
                 self.start_rate,self.recovery_rate,self.cruise_cms,self.curve_cms,self.brake_cms2,
                 self.throttle_span,self.throttle_rise,self.stall_s)<=0 or self.throttle_dead<0 or not 0<=self.delay_s<=.6:
             raise ValueError('Invalid controller parameters')
@@ -112,7 +122,11 @@ class SteeringModel:
     @property
     def gain(self):
         """Curvature per byte."""
-        return float(np.clip(np.linalg.solve(self.information,self.vector)[0]/self.UNIT,.0005,.0016))
+        # Every run fits within 12% of the starting value. A much lower estimate only means
+        # that commands and motion were compared at the wrong moments, and it would double
+        # every correction: that is how the swinging of run 20261229_185433 grew.
+        start=self.config.curvature_per_byte
+        return float(np.clip(np.linalg.solve(self.information,self.vector)[0]/self.UNIT,.93*start,1.25*start))
 
     @property
     def straight(self):
@@ -127,32 +141,32 @@ class SteeringModel:
 
 
 class SpeedHold:
-    """The whole active limit on a clear straight, one steady throttle in turns.
+    """Holds a target speed with a smooth throttle inside the active limit.
 
-    Run 20261229_180320 took every turn cleanly at a constant byte 144, about 11 cm/s on
-    average, although its speed pulsed between 6 and 15. Run _182946 followed that pulse
-    with the throttle at 152, reached neutral several times and stood still. So the
-    pulse is left alone: each step has a base throttle for turns, and only the average
-    speed corrects it, slowly and by a few bytes. Bytes here count above neutral.
+    The byte for a speed comes first; only the average speed corrects it, slowly and by
+    a few bytes. The speed of the car pulses twice a second whatever the throttle does,
+    and following that pulse stalled run 20261229_182946. Bytes count above neutral.
     """
-    TURN_BYTE,TURN_CMS=16.,11.
-    PER_BYTE=1.3                     # cm/s per byte: 12.5 on straights at 144, about 23 at 152.
+    # Byte 144 gave 11-13 cm/s in runs 20261229_180320 and _185433. Byte 152 gave 22 cm/s in
+    # _182946 but passed 33 in _185433, so the slope is a middle value and gets corrected.
+    KNOWN_BYTE,KNOWN_CMS,PER_BYTE=16.,12.,2.4
     KEEP=14.                         # Byte 142 keeps the car rolling; only a lost road goes lower.
     MODEST=16.                       # Byte 144: the only throttle allowed without a measured speed.
-    AVERAGE_S=.6                     # Longer than one pulse.
-    CORRECTION,CORRECTION_RATE,LARGEST=.3,4.,3.  # Bytes/s per cm/s, bytes/s, bytes.
+    AVERAGE_S=.5                     # One pulse.
+    PROPORTIONAL,AT_ONCE=.2,2.       # Bytes per cm/s, and at most.
+    CORRECTION,CORRECTION_RATE,LARGEST=.35,4.,4.  # Bytes/s per cm/s, bytes/s, bytes.
     CHANGE=20.                       # Bytes per second, once the car is rolling.
+    FASTER=15.                       # cm/s2; a goal that flickers must not shake the throttle.
 
     def __init__(self,config): self.config=config;self.reset()
 
     def reset(self):
-        self.average=self.correction=self.offset=self.blind_s=self.stalled_s=0.;self.full=False
+        self.average=self.correction=self.offset=self.blind_s=self.stalled_s=0.;self.goal=self.config.curve_cms
 
     @property
     def highest(self): return self.config.max_throttle*self.config.throttle_span+self.config.throttle_dead
 
-    @property
-    def base(self): return min(self.highest,self.TURN_BYTE+(self.config.curve_cms-self.TURN_CMS)/self.PER_BYTE)
+    def byte(self,speed): return min(self.highest,max(self.KEEP,self.KNOWN_BYTE+(speed-self.KNOWN_CMS)/self.PER_BYTE))
 
     def target(self,clear_cm):
         """Speed from which the car still slows to the curve speed within a clear distance."""
@@ -161,19 +175,20 @@ class SpeedHold:
 
     def update(self,goal,speed,measured,dt):
         """Throttle request (0-1 of the active limit); goal is the `target` of the road ahead."""
-        cfg=self.config;highest,base,curve=self.highest,self.base,cfg.curve_cms
+        cfg=self.config;highest=self.highest
+        self.goal=goal=float(np.clip(goal,self.goal-2*self.FASTER*dt,self.goal+self.FASTER*dt))
         self.blind_s=0. if measured else self.blind_s+dt
-        if measured: self.average+=(speed-self.average)*min(1.,dt/self.AVERAGE_S)
-        # Once braking has begun, only a clearly longer straight ends it.
-        self.full=goal>(max(self.average,curve)+1 if self.full else max(self.average+3,curve+6))
-        if self.full: wanted=highest
-        else:
-            if measured:
-                step=float(np.clip(self.CORRECTION*(curve-self.average),-self.CORRECTION_RATE,self.CORRECTION_RATE))*dt
-                # A car that hardly moves may slowly get the whole limit.
-                most=highest-base if self.average<.35*curve else max(self.LARGEST,self.correction-self.CORRECTION_RATE*dt)
+        if measured:
+            self.average+=(speed-self.average)*min(1.,dt/self.AVERAGE_S);error=goal-self.average
+            step=float(np.clip(self.CORRECTION*error,-self.CORRECTION_RATE,self.CORRECTION_RATE))*dt
+            # A car that hardly moves may slowly get the whole limit.
+            most=highest if self.average<.35*cfg.curve_cms else max(self.LARGEST,self.correction-self.CORRECTION_RATE*dt)
+            # At either end of the range more correction would only have to be undone later.
+            if not (step>0 and self.offset>=highest or step<0 and self.offset<=self.KEEP):
                 self.correction=float(np.clip(self.correction+step,-self.LARGEST,most))
-            wanted=min(highest,max(self.KEEP,base+self.correction))
+        else: error=0.
+        wanted=self.byte(goal)+self.correction+float(np.clip(self.PROPORTIONAL*error,-self.AT_ONCE,self.AT_ONCE))
+        wanted=min(highest,max(self.KEEP,wanted))
         # A guess is never a reason for more throttle.
         if not measured: wanted=min(wanted,max(self.offset,self.MODEST))
         if self.blind_s>.4: wanted,self.offset=min(wanted,self.MODEST),min(self.offset,self.MODEST)
@@ -184,18 +199,25 @@ class SpeedHold:
         return float(np.clip((self.offset-cfg.throttle_dead)/cfg.throttle_span,0,cfg.max_throttle))
 
 
+# Target speeds (cm/s) on straights and in turns. Each step needs a clean run at the one before.
+SPEED_STEPS=((26,18),(28,20),(29,21),(30,22))
+
+
+def target_speeds(profile):
+    """FloorConfig values for the approved speed step of a profile; the first without one."""
+    step=tuple(profile.get('target_speed_cms',SPEED_STEPS[0]))
+    if step not in SPEED_STEPS: raise ValueError(f'Only these target speeds exist: {SPEED_STEPS}')
+    return {'cruise_cms':float(step[0]),'curve_cms':float(step[1])}
+
+
 STRAIGHT_BYTE=119  # This car, recordings 20261229; a measured profile overrides it.
 
 
 def steering_range(calibration,straight_byte=STRAIGHT_BYTE,curvature_per_byte=FloorConfig.curvature_per_byte):
     """FloorConfig values for a byte calibration; positive bytes turn right."""
     forward=abs(calibration.throttle_forward-calibration.throttle_neutral);span=forward-calibration.throttle_deadband
-    # Run 20261229_180320 took its turns at 11 cm/s at byte 144, a quarter of the time above
-    # 12.5. Each 8 bytes add 2.1, so a step back really is slower; 23 is the simulated limit.
-    curve=float(np.clip(12.5+(forward-16)*2.1/8,12.5,23))
     center=calibration.steering_center;side=1 if calibration.steering_right>center else -1
-    return {'curve_cms':curve,
-            'left_bytes':abs(calibration.steering_left-center)*calibration.steering_limit,
+    return {'left_bytes':abs(calibration.steering_left-center)*calibration.steering_limit,
             'right_bytes':abs(calibration.steering_right-center)*calibration.steering_limit,
             'throttle_dead':float(calibration.throttle_deadband),'throttle_span':float(span*calibration.throttle_limit),
             'straight_bytes':float((straight_byte-center)*side),'curvature_per_byte':curvature_per_byte}
@@ -236,8 +258,10 @@ class FloorController:
             measured=motion['forward_cm']/motion['dt_s']
             self.speed+=(max(0.,measured)-self.speed)*min(1.,motion['dt_s']/.12)
             travelled=max(0.,motion['forward_cm']);yaw=motion['yaw_rad']
-            request=self._request_at(now_ns-int(self.config.delay_s*1e9))
-            if request is not None and travelled>.03: self.steering.observe(request,travelled,yaw)
+            # Learn only while the wheels were steady: the exact delay is not known.
+            around=[self._request_at(now_ns-int((self.config.delay_s+d)*1e9)) for d in (-.08,0.,.08)]
+            if None not in around and np.ptp([self.steering.bytes(q) for q in around])<8 and travelled>.03:
+                self.steering.observe(around[1],travelled,yaw)
         else:
             request=self._request_at(now_ns-int(self.config.delay_s*1e9)) or 0.
             yaw=self.steering.curvature(request)*travelled
@@ -328,7 +352,9 @@ class FloorController:
         if loss==0.: self.held=throttle
         else: throttle=min(throttle,self.held*(1-.5*loss))
         if self.previous:
-            steering=float(np.clip(steering,self.previous.steering-cfg.steering_rate*dt,self.previous.steering+cfg.steering_rate*dt))
+            # The same sideways motion per second needs slower wheels at a higher speed.
+            calm=self._calm(ahead);step=cfg.steering_rate*dt*(1-calm+calm*min(1.,cfg.calm_cms/max(1e-6,self.speed)))
+            steering=float(np.clip(steering,self.previous.steering-step,self.previous.steering+step))
         rate=cfg.recovery_rate if self.speed>.5 else cfg.start_rate
         throttle=min(throttle,before+rate*dt)
         command=DriveCommand(steering,throttle,now_ns,now_ns+int(cfg.command_ttl_s*1e9),observation.frame_id)
@@ -360,6 +386,8 @@ class FloorController:
         Every line holds one curvature, then a second one. Staying on the dashes is
         best where the car can turn tightly enough. Where it cannot, lines that wait
         end up wide, so an earlier turn along the inside of the curve wins.
+        On a straight many lines are equally good and their choice jumps with the noise
+        of the dashes, so there the car just aims ahead.
         """
         cfg=self.config;path=self._extended(path,cfg.horizon_cm)
         along=np.r_[0,np.cumsum(np.linalg.norm(np.diff(path,axis=0),axis=1))]
@@ -373,17 +401,53 @@ class FloorController:
         heading=np.cumsum(bend*ds,axis=1);middle=heading-bend*ds/2
         x,z=np.cumsum(np.sin(middle),axis=1)*ds,np.cumsum(np.cos(middle),axis=1)*ds
         # Judge the middle of the body and the nose, not only the axle.
-        cost=np.zeros(len(first));free=max(1.,half_lane-HALF_WIDTH_CM-cfg.edge_reserve_cm)
+        cost=np.zeros(len(first));free=max(1.,half_lane-HALF_WIDTH_CM-cfg.edge_reserve_cm-cfg.speed_reserve_s*max(0.,self.speed-cfg.calm_cms))
         for ahead,weight in ((BODY_MIDDLE_CM,1.),(NOSE_CM,.3)):
             points=np.stack((x+ahead*np.sin(heading),z+ahead*np.cos(heading)),axis=-1).reshape(-1,2)
             away=_distances(points,path)[0].reshape(len(first),steps)
             away=np.where(points[:,1].reshape(len(first),steps)<path[0][1],0.,away)
             cost+=weight*((away/half_lane)**2+cfg.edge_weight*np.maximum(0,away-free)**2/half_lane**2).mean(axis=1)
+        # A car that points away from a tight turn loses the dashes out of the picture, although
+        # it is still in the lane. Lines that turn with the road keep them in view.
+        cost+=cfg.view_weight*(np.maximum(0,np.abs(heading-self._heading(path,ds*np.arange(1,steps+1)))-cfg.view_lag)**2).mean(axis=1)
         cost+=cfg.effort*((second-first)/(high-low))**2
+        # Never swing hard away from a turn that is in view, except to return to the dashes.
+        bends,side=self._ahead(path);outward=-first*np.sign(bends)
+        if abs(bends)>.35: cost+=100*np.maximum(0,outward-cfg.outward*(cfg.outward_cms/max(5.,self.speed))**2-.02*max(0.,side*np.sign(bends)-1.))
         best=int(np.argmin(cost));near=cost<=cost[best]+cfg.softness
         weight=np.exp(-(cost[near]-cost[best])/(cfg.softness/3))
-        curvature=float((first[near]*weight).sum()/weight.sum())
+        curvature=float((first[near]*weight).sum()/weight.sum());calm=self._calm(path)
+        curvature+=calm*(self._aim(path)-curvature)
         return curvature,np.array([x[best,-1],z[best,-1]])
+
+    @staticmethod
+    def _heading(path,travelled):
+        """Direction of the road beside the car after these distances."""
+        step=np.diff(path,axis=0);length=np.linalg.norm(step,axis=1)
+        middle=np.linalg.norm(path[0])+np.cumsum(length)-length/2
+        return np.interp(travelled+BODY_MIDDLE_CM,middle,np.unwrap(np.arctan2(step[:,0],step[:,1])))
+
+    def _aim(self,path):
+        """Curvature of the arc to a point ahead: well damped, and gentler at a longer distance."""
+        reach=self.config.aim_cm+self.config.aim_s*self.speed;away=np.linalg.norm(path,axis=1)
+        grid=np.clip(reach*np.linspace(.7,1.2,6),away[0],away[-1])
+        side=float(np.mean(np.interp(grid,away,path[:,0])*(reach/np.maximum(5.,grid))**2))
+        side*=abs(side)/(abs(side)+self.config.soft_cm)
+        return 2*side/reach**2
+
+    def _calm(self,path):
+        """1 while the car runs along a straight, 0 if the road clearly turns or the car still crosses it."""
+        # The strongest turn in view: a left and a right turn after each other are no straight.
+        step=np.diff(path,axis=0);heading=np.unwrap(np.arctan2(step[:,0],step[:,1]));heading=(heading[1:]+heading[:-1])/2 if len(heading)>1 else heading
+        turn,side=float(np.ptp(heading)),self._ahead(path)[1];step=path[1]-path[0];crossing=abs(math.atan2(step[0],step[1]))/.3+abs(side)/3.5
+        return float(np.clip(2-abs(turn)/.35,0,1)*np.clip(2-2*crossing,0,1))
+
+    @staticmethod
+    def _ahead(path):
+        """Turn of the road over the path (rad, right positive) and the car's place right of it (cm)."""
+        step=np.diff(path,axis=0);heading=np.unwrap(np.arctan2(step[:,0],step[:,1]))  # An end turn exceeds 180 degrees.
+        ahead=step[0]/max(1e-9,float(np.linalg.norm(step[0])));turn=float(heading[-2:].mean()-heading[:2].mean())
+        return turn,float(path[0][1]*ahead[0]-path[0][0]*ahead[1])
 
     @staticmethod
     def _clear(path,window=16.):

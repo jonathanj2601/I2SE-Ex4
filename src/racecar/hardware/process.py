@@ -13,10 +13,10 @@ from .transport import CalibratedActuator,UdpTransport,load_verified_profile
 
 # Owner-approved throttle limits above 144. The packet field accepts 0-255; the
 # course's starter code drives gently at 138 and says to raise it slowly.
-# Autonomous driving gets one only through the v2 profile, one step after a clean lap.
-RACE_STEPS=(152,160,168,176,184,192)
-# Blind floor-measurement runs stay below; higher steps only turn raised wheels.
-FLOOR_STEPS=RACE_STEPS[:2]
+# Autonomous driving gets it only through the v2 profile, after a clean lap. 152 already
+# passes 30 cm/s, more than 15 s laps need, so faster laps raise the target speed instead.
+RACE_STEPS=(152,)
+FLOOR_STEPS=RACE_STEPS
 FLOOR_STEP_LIMIT_S=1.6
 STEERING_STEP_LIMIT_S=4.6  # A single floor run, at a steering step verified with raised wheels.
 

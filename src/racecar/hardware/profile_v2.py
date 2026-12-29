@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 
 from .floor_run import _recent
-from ..control.floor import STRAIGHT_BYTE,FloorConfig
+from ..control.floor import SPEED_STEPS,STRAIGHT_BYTE,FloorConfig
 from ..run_report import analyze
 from .process import RACE_STEPS
 from .steering_steps import STEERING_STEPS,allowed,side_of,verified_limit
@@ -112,6 +112,20 @@ def change_throttle(profile,byte,floor_folder,session=None):
     limits=changed['measured_limits'];limits['throttle_bytes']=sorted({*limits['throttle_bytes'],byte})
     if byte>current: limits.setdefault('clean_laps',{})[str(current)]=Path(session).name
     return changed
+
+
+def change_speed(profile,step,session=None):
+    """One target speed up after a clean lap at the highest throttle limit, or any step back down."""
+    if step not in SPEED_STEPS: raise ValueError(f'Only these target speeds exist: {SPEED_STEPS}')
+    now=SPEED_STEPS.index(speed_step(profile));limit=profile['actuator_calibration']['throttle_forward']
+    if SPEED_STEPS.index(step)>now:
+        if SPEED_STEPS.index(step)!=now+1: raise PermissionError('Raise the target speed one step at a time')
+        if limit!=THROTTLES[-1]: raise PermissionError(f'Target speeds rise only at throttle limit {THROTTLES[-1]}')
+        if session is None or (problem:=clean_lap_problem(session,limit)): raise PermissionError(problem if session else 'Name the recording of a clean lap')
+    return {**json.loads(json.dumps(profile)),'target_speed_cms':list(step)}
+
+
+def speed_step(profile): return tuple(profile.get('target_speed_cms',SPEED_STEPS[0]))
 
 
 def save(profile,target):

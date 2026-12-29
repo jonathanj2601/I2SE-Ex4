@@ -178,6 +178,16 @@ def test_fast_steps_need_a_clean_lap_and_one_stop_check_per_new_value(car):
     assert hardware.sent==[('race',144),('race',144),('stop',152),('race',152),('race',144),('race',152)]
 
 
+def test_at_152_a_clean_lap_opens_a_faster_target_speed_and_never_more_throttle(car):
+    from racecar.control.floor import SPEED_STEPS
+    car([*READY]);step=lambda:tuple(json.loads((car.root/'local/hardware-working-car-v2.json').read_text())['target_speed_cms'])
+    hardware,guide=car(['START','Y','N',RAISED_ACK,'ARM REAL CAR','STOPPED','START','N','START','Y','N','QUIT'],[{},LOST,{}],guide=FastGuide)
+    assert step()==SPEED_STEPS[1] and guide.state['clean'].keys()=={'144','152@26'}
+    answers=[v for _ in range(3) for v in ('START','Y','N')];hardware,_=car([*answers,'QUIT'],[{}]*3,guide=FastGuide,first=20)
+    assert step()==SPEED_STEPS[-1] and hardware.sent==[('race',152)]*3  # No new STOP check: the throttle limit is the same.
+    car(['START','P','QUIT'],[LOST],guide=FastGuide,first=40);assert step()==SPEED_STEPS[-2] and profile(car).throttle_forward==152
+
+
 def test_a_failed_stop_check_keeps_the_limit_in_fast_laps(car):
     car([*READY]);hardware,guide=car(['START','Y','N',RAISED_ACK,'ARM REAL CAR','no'],[{}],guide=FastGuide)
     assert profile(car).throttle_forward==144 and guide.state['raise_to'] is None and hardware.sent[-1]==('stop',152)

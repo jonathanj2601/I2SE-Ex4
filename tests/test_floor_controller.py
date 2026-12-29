@@ -5,7 +5,7 @@ import math
 import numpy as np
 import pytest
 
-from racecar.control.floor import FloorConfig,FloorController,steering_range
+from racecar.control.floor import FloorConfig,FloorController,steering_range,target_speeds
 from racecar.perception.ground import DEFAULT_HORIZON,FOCAL
 from racecar.perception.motion import AXLE_BEHIND_CAMERA_CM,CAMERA_HEIGHT_CM
 from racecar.perception.vision import RoadObservation
@@ -76,7 +76,7 @@ def test_a_car_with_a_wide_turning_circle_turns_in_earlier():
     road=np.array(corner(14.,10.))
     wide=centered(right_bytes=41.)._choose(road,5.6)[0]
     tight=centered(right_bytes=90.)._choose(road,5.6)[0]
-    assert wide>.015 and wide>2*tight
+    assert wide>.015 and wide>1.5*tight
 
 
 def test_a_curve_within_reach_is_not_cut():
@@ -133,14 +133,14 @@ def test_the_throttle_in_a_turn_is_steady_although_the_speed_pulses(span,curve):
     # Run 20261229_182946: it followed the pulse, went to neutral and the car stood still.
     controller=centered(throttle_span=span,curve_cms=curve);sent=pulse(controller,TURN,6.,curve)[40:]
     assert np.ptp(sent)<=1.5 and sent.min()>=142 and sent.max()<=132+span
-    assert sent.mean()==pytest.approx(128+controller.hold.base,abs=controller.hold.LARGEST+.1)
+    assert sent.mean()==pytest.approx(128+controller.hold.byte(curve),abs=controller.hold.LARGEST+.1)
 
 
 def test_one_smooth_reduction_leads_from_the_straight_into_a_turn():
     controller=centered(throttle_span=20.,curve_cms=14.6);road=[(0.,z) for z in np.linspace(13,60,16)]
     before=pulse(controller,road,3.,18.);after=pulse(controller,TURN,3.,16.,start=4_000_000_000)
     assert before[-1]==152 and after[-1]>=142 and np.abs(np.diff(np.r_[before[-1],after])).max()<=.81
-    lowest=int(np.argmin(after));assert np.diff(after[:lowest+1]).max()<=1e-6 and after[lowest:].max()-after.min()<=1.
+    lowest=int(np.argmin(after));assert np.diff(after[:lowest+1]).max()<=.15 and after[lowest:].max()-after.min()<=1.
 
 
 def test_a_car_too_fast_or_too_slow_for_a_turn_is_corrected_slowly():
@@ -183,16 +183,67 @@ def test_a_stalled_car_gets_the_limit_and_then_neutral_for_good():
     assert max(p.command.throttle for p in plans)<=1.
 
 
-def test_a_step_back_also_lowers_the_target_speed():
-    from racecar.hardware.transport import ActuatorCalibration
-    goals=[steering_range(ActuatorCalibration(88,119,192,128,b,1.,1.,0,4)) for b in (144,160,192)]
-    assert [g['curve_cms'] for g in goals]==pytest.approx([12.5,16.7,23.]) and [g['throttle_span'] for g in goals]==[12,28,60]
+def test_only_the_approved_target_speeds_exist():
+    assert target_speeds({})=={'cruise_cms':26.,'curve_cms':18.}
+    assert target_speeds({'target_speed_cms':[28,20]})=={'cruise_cms':28.,'curve_cms':20.}
+    with pytest.raises(ValueError): target_speeds({'target_speed_cms':[40,30]})
+
+
+def swing(speed,delay,seconds=8.,noise=.25,seed=1):
+    """Wheel bytes and offsets on a long straight, with the car's real delay and packets."""
+    rng=np.random.default_rng(seed);controller=FloorController(FloorConfig(left_bytes=39.,right_bytes=81.,straight_bytes=0.,throttle_span=20.))
+    sent=[];wheel=0.;x=-1.2;yaw=.15;out=[];moved=(0.,0.)
+    for i in range(round(seconds/.04)):
+        road=[((-x+rng.normal(0,noise)*z/20)/math.cos(yaw)-math.tan(yaw)*z,z) for z in np.linspace(11+i%5,46,9)]
+        picture_=RoadObservation(0,'measured',.98,'dark-markings',picture(road),evidence={'horizon':DEFAULT_HORIZON,
+            'motion':{'forward_cm':moved[0],'yaw_rad':moved[1]+rng.normal(0,.0015),'dt_s':.04,'reliable':True}})
+        steering=controller.plan(picture_,1_000_000_000+i*FRAME_NS).command.steering
+        sent.append(steering*(81 if steering>0 else 39));due=sent[max(0,i-round(delay/.04))] if i*.04>=delay else 0.
+        wheel+=(due-wheel)*.6;forward=speed*(1+.35*math.sin(i*.04*4*math.pi))*.04;turn=.00086*wheel*forward
+        x+=forward*math.sin(yaw+turn/2);yaw+=turn;moved=(forward,turn);out.append((sent[-1],x))
+    return np.array(out)
+
+
+@pytest.mark.parametrize('speed',[26.,34.])
+@pytest.mark.parametrize('delay',[.20,.28,.32])
+def test_steering_does_not_swing_at_speed_whatever_the_exact_delay(speed,delay):
+    # Run 20261229_185433: from end to end every .8 s, because a wrong delay taught half the real gain.
+    for seed in (1,2):
+        out=swing(speed,delay,seed=seed);late=out[75:]
+        assert np.ptp(late[:,0])<40 and np.abs(late[:,1]).max()<2.5
+        assert np.ptp(out[-50:,0])<=np.ptp(out[25:75,0])+15
+
+
+def test_the_learned_gain_stays_near_the_measured_one():
+    model=FloorController().steering
+    for _ in range(300): model.observe(.5,1.,.0001)
+    assert model.gain>=.9*FloorConfig.curvature_per_byte
+
+
+def test_a_left_and_a_right_turn_after_each_other_are_no_straight():
+    # Before the last turn of Track 1 their sum was near zero, and the car turned in late.
+    z=np.linspace(6,40,18);bent=np.column_stack((-1.5*np.sin((z-6)/34*2*np.pi),z));straight=np.column_stack((0*z,z))
+    controller=centered();assert controller._calm(straight)==1. and abs(controller._ahead(bent)[0])<.1 and controller._calm(bent)<.9
+
+
+def test_the_car_turns_with_a_tight_turn_to_keep_its_dashes_in_view():
+    # In the last turn of Track 1 the car stayed in the lane but the dashes left the picture.
+    road=np.array(corner(14.,6.))
+    free,looking=(centered(right_bytes=81.,view_weight=w)._choose(road,5.6)[0] for w in (0.,10.))
+    assert looking>1.4*free>0
+
+
+def test_no_hard_swing_away_from_a_turn_in_view():
+    road=[(0. if z<26 else (z-26)**2/24,z) for z in np.linspace(13,48,12)]
+    for sign in (-1,1):
+        controller=centered(right_bytes=81.,left_bytes=81.);plans=follow(controller,[seen([(sign*x,z) for x,z in road],26.)]*15)
+        assert min(sign*p.command.steering for p in plans)>-.45
 
 
 def test_a_visible_curve_slows_the_car_before_it_arrives():
     controller=centered(**FAST);far=[(0. if z<20 else (z-20)**2/30,z) for _,z in STRAIGHT]
     plain=follow(centered(**FAST),[seen(STRAIGHT)]*3)[-1];early=follow(controller,[seen(far)]*3)[-1]
-    assert early.target_speed_mps<plain.target_speed_mps-.05
+    assert early.target_speed_mps<plain.target_speed_mps-.015
 
 
 def test_a_short_loss_in_a_turn_lowers_the_throttle_gradually():

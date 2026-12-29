@@ -9,10 +9,11 @@ import json
 from pathlib import Path
 import time
 
+from ..control.floor import SPEED_STEPS
 from ..run_report import analyze
 from .floor_run import CHECK_VALID_S,RAISED_ACK,FloorPlan,_recent,confirm_raised_stop,run_floor
 from .probe import STEERING_STEPS,ProbePlan,run_probe
-from .profile_v2 import STOP_CHECK_AGE_S,THROTTLES,build,change_throttle,clean_lap_problem,save
+from .profile_v2 import STOP_CHECK_AGE_S,THROTTLES,build,change_speed,change_throttle,clean_lap_problem,save,speed_step
 from .steering_steps import step_side
 from .transport import load_verified_profile
 
@@ -355,7 +356,8 @@ class FastGuide(Guide):
     """Laps only, with the saved v2 profile and the checks that already passed.
 
     One confirmation here and ARM REAL CAR in the browser start each run. Raising the
-    limit still needs a clean lap and one raised STOP check for each new value.
+    limit still needs a clean lap and one raised STOP check for each new value. At the
+    highest limit, a clean lap opens the next target speed instead.
     """
     def session(self):
         self.title('FAST LAPS. Type QUIT at any question to stop.')
@@ -375,7 +377,7 @@ class FastGuide(Guide):
             self.say(f'  {int(left//60)}:{int(left%60):02d} left');self.sleep(min(30,left))
 
     def race_once(self):
-        limit=self.limit();self.title(f'RUN AT THROTTLE LIMIT {limit}')
+        limit=self.limit();self.title(f'RUN AT THROTTLE LIMIT {limit}'+(f', TARGET {self.speeds()}' if limit==THROTTLES[-1] else ''))
         self.say('Car ON, laptop on its WiFi, car on the dashed line, phone filming, hand near the switch.\n'
                  'In the browser: type ARM REAL CAR and press the start button. STOP or Escape stops the car.')
         while self.ask('Type START : ').upper()!='START': self.say('Nothing was sent.')
@@ -392,12 +394,14 @@ class FastGuide(Guide):
         if run['seconds']<SHORT_RUN_S: self.keep(cooling_until=self.clock()+SHORT_COOLING_S)
         text=describe(run);self.title('RESULT');self.say(text);self.log(text)
         verdict,why=advice(run,limit);clean=self.state.get('clean',{});index=THROTTLES.index(limit)
+        top=limit==THROTTLES[-1];speed=SPEED_STEPS.index(self.step());key=f'{limit}@{SPEED_STEPS[speed][0]}' if top else str(limit)
         if why: self.say('\n'+why)
         if not (problem:=clean_lap_problem(session,limit)):
             if run['four_laps_s'] and run['four_laps_s']<=TARGET_S: self.say('\nMEASURED: 4 laps within 60 seconds. If the phone video shows them clean, you are done: type QUIT.')
             if (run['margin_cm'] or 0)<0: self.say('\nThe estimate says a line was touched. Check the phone video before you answer.')
             if self.ask('\nDid the WHOLE car stay between the solid lines? Y or N: ').upper()=='Y':
-                clean={**clean,str(limit):run['session']};self.keep(clean=clean);self.log(f'Clean at {limit}.')
+                clean={**clean,key:run['session']};self.keep(clean=clean);self.log(f'Clean at {key}.')
+        if top: return self.choose_speed(speed,clean.get(key))
         choices={'S':limit}
         if index: choices['P']=THROTTLES[index-1]
         if index+1<len(THROTTLES) and str(limit) in clean: choices['N']=THROTTLES[index+1]
@@ -407,6 +411,24 @@ class FastGuide(Guide):
         choice=self.ask('Your choice (Enter = same): ').upper()
         if choice=='P' and 'P' in choices: self.change(choices['P'])
         elif choice=='N' and 'N' in choices: self.keep(raise_to=choices['N'],clean_session=clean[str(limit)])
+
+    def step(self): return speed_step(json.loads(self.profile.read_text(encoding='utf-8')))
+
+    def speeds(self): return '{} cm/s STRAIGHT, {} IN TURNS'.format(*self.step())
+
+    def choose_speed(self,index,recording):
+        """The throttle limit stays; only the target speed changes, one step after a clean lap."""
+        lines=[f'  S = same speed {SPEED_STEPS[index]}',f'  P = slower {SPEED_STEPS[index-1]}' if index else f'  P = throttle limit {THROTTLES[-2]}']
+        higher=SPEED_STEPS[index+1] if index+1<len(SPEED_STEPS) else None
+        if higher: lines.append(f'  N = faster {higher}' if recording else f'  Faster {higher} opens after a clean lap at this speed.')
+        self.say('\nTarget speed, cm/s on (straights, turns):\n'+'\n'.join(lines))
+        choice=self.ask('Your choice (Enter = same): ').upper()
+        if choice=='P' and not index: return self.change(THROTTLES[-2])
+        if choice=='P': step,recording=SPEED_STEPS[index-1],None
+        elif choice=='N' and higher and recording: step=higher
+        else: return
+        save(change_speed(json.loads(self.profile.read_text(encoding='utf-8')),step,recording and self.root/'recordings'/recording),self.profile)
+        self.say(f'Target speed is now {self.speeds()}.');self.log(f'Target speed changed to {step}.')
 
     def raise_step(self):
         higher=self.state['raise_to'];recording=self.root/'recordings'/self.state['clean_session']

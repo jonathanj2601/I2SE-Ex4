@@ -101,10 +101,7 @@ def test_each_high_step_needs_its_own_stop_check_and_the_previous_step(tmp_path)
     assert not check(152,False)
     with pytest.raises(PermissionError,match='STOP check'): drive(152)
     assert check(152,True)
-    assert check(160,True)
-    with pytest.raises(PermissionError,match='previous step 152'): drive(160)
     assert drive(152)['outcome']=='completed'
-    assert drive(160)['outcome']=='completed'
     assert entries(tmp_path/'j.jsonl')[-1]['throttle']==0
 
 
@@ -114,11 +111,9 @@ def test_old_stop_checks_do_not_count(tmp_path):
     assert floor_run.missing_step_evidence(FloorPlan(128,152,1.,True),tmp_path)
 
 
-def test_steps_above_160_only_turn_raised_wheels(tmp_path):
-    for byte in (168,176,184,192):
-        assert 'no blind floor run' in floor_run.missing_step_evidence(FloorPlan(128,byte,1.,True),tmp_path)
-    result=run_floor(FloorPlan(128,192,.4,True),tmp_path/'r.json',calibration=HIGH,journal=tmp_path/'j',raised_stop_check=True)
-    assert result['outcome']=='automatic-stop'
+def test_nothing_above_152_exists():
+    for byte in (160,168,176,184,192):
+        with pytest.raises(ValueError): FloorPlan(128,byte,1.,True)
 
 
 def test_supervisor_refuses_a_high_step_for_ordinary_driving(tmp_path):
@@ -130,7 +125,7 @@ def test_supervisor_refuses_a_high_step_for_ordinary_driving(tmp_path):
 
 def test_high_step_byte_is_exact():
     from dataclasses import replace
-    for byte in (152,160,168,176,184,192):
+    for byte in (144,152):
         calibration=replace(HIGH,throttle_forward=byte)
-        s,t=normalized(FloorPlan(118,byte,1.,True),calibration);packet=calibration.encode(DriveCommand(s,t,0,1))
+        s,t=normalized(FloorPlan(118,byte,1.,byte>144),calibration);packet=calibration.encode(DriveCommand(s,t,0,1))
         assert (packet[9],packet[10])==(118,byte)
