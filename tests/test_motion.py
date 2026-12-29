@@ -73,7 +73,16 @@ def test_remembered_road_ends_by_distance_or_unmeasured_motion():
     memory=remembered()
     memory.advance(Motion(RoadMemory.LIMIT_CM-1,0.,.04,True));assert memory.path is not None
     memory.advance(Motion(2.,0.,.04,True));assert memory.path is None
-    memory=remembered();memory.advance(Motion(.5,0.,.04,False));assert memory.path is None
+    memory=remembered();memory.advance(Motion(.5,0.,.04,False));assert memory.path is None  # Never measured.
+
+
+def test_one_unreliable_motion_estimate_does_not_erase_the_road():
+    # Real runs 20261229_173648 and _174357: it did, and the next frames stopped the car.
+    memory=RoadMemory();memory.advance(Motion(.5,.01,.04,True));memory.remember([[0.,z] for z in range(12,30,3)],6.2)
+    memory.advance(Motion(9.,1.,.04,False))
+    assert memory.travelled==pytest.approx(.5) and memory.offset([[0.,14.],[0.,20.]]) is not None
+    for _ in range(8): memory.advance(Motion(.5,0.,.04,False))
+    assert memory.path is None
 
 
 def test_remembered_road_is_refused_once_the_car_is_near_the_lane_edge():

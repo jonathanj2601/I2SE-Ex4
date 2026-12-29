@@ -396,6 +396,9 @@ class RoadPerception:
                                  float(np.median(disagreement))<.075 and
                                  max(disagreement)<.15)
         lane_failure=None
+        # Clear dashes exactly where the road measured a moment ago must be now.
+        on_road=(self.ground.ready and enough_quality and not failures and
+                 self.memory.offset(self._on_floor([(p[0]/w,p[1]/h) for p in points],h)) is not None)
         if self.ground.ready and len(points)>=3:
             road=[(p[0]/w,p[1]/h) for p in points]
             left,right,lane_failure=self.ground.check(road,left,right,h/w)
@@ -405,6 +408,11 @@ class RoadPerception:
                        self._floor_edge(road,labels,stats,centers,strength,ink,used,sign_) or side
                        for side,sign_ in ((left,-1),(right,1))]
                 if sides!=[left,right]: left,right,lane_failure=self.ground.check(road,*sides,h/w)
+            if on_road and lane_failure and lane_failure!='vehicle-outside-lane':
+                # One odd or missing edge does not outweigh the dashes themselves.
+                # One even edge must still accompany them, and the car must be inside.
+                sides=self.ground.regular_edges(road,left,right,h/w)
+                if any(sides): (left,right),lane_failure=sides,'';score=min(score,.68)
         if lane_failure is not None:
             if lane_failure or not enough_quality:
                 score *= .25
@@ -429,7 +437,7 @@ class RoadPerception:
             old=sorted(previous.center,key=lambda p:p[1])
             overlapping=[p for p in points if old[0][1] <= p[1]/h <= old[-1][1]]
             if self.ground.ready:
-                if len(points)>=2 and self.ground.path_shift([(p[0]/w,p[1]/h) for p in points],old,h/w)>.45:
+                if not on_road and len(points)>=2 and self.ground.path_shift([(p[0]/w,p[1]/h) for p in points],old,h/w)>.45:
                     score *= .35
                     failures.append('temporal-discontinuity')
             elif len(overlapping)>=3:
@@ -463,7 +471,7 @@ class RoadPerception:
             ambiguous_supported=(lane_failure=='' or aligned and not informative and len(points)>=4 and span>=.20
                                  and enough_quality and
                                  self._corridor_supported([(p[0]/w,p[1]/h) for p in points],left,right))
-            if ((not aligned and previous is None and lane_failure!='') or
+            if not on_road and ((not aligned and previous is None and lane_failure!='') or
                     informative and (not informative[0] or sum(informative)<.5*len(informative)) or
                     aligned and not informative and not ambiguous_supported):
                 score *= .25

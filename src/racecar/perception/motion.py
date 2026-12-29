@@ -40,19 +40,29 @@ class RoadMemory:
     ink, and it ends after a short distance without a full measurement.
     """
     LIMIT_CM=15.
+    BLIND_S=.30  # A single unreliable motion estimate must not erase the road.
 
     def __init__(self): self.reset()
 
-    def reset(self): self.path=None;self.travelled=0.;self.half_cm=0.
+    def reset(self): self.path=self.rate=None;self.travelled=self.half_cm=self.blind_s=0.
 
     def advance(self,motion):
-        if self.path is None or motion is None: return
-        if not motion.reliable: self.reset();return
-        forward=max(0.,motion.forward_cm)
-        self.path=moved(self.path,forward,motion.yaw_rad);self.travelled+=forward
+        if motion is None: return
+        if motion.reliable:
+            forward,yaw=max(0.,motion.forward_cm),motion.yaw_rad
+            self.rate=(forward/motion.dt_s,yaw/motion.dt_s);self.blind_s=0.
+        else:
+            # Coast briefly at the last measured speed and turn. Fresh dashes must
+            # still lie on the road that is carried along this way.
+            self.blind_s+=motion.dt_s
+            if self.rate is None or self.blind_s>self.BLIND_S: self.reset();return
+            forward,yaw=(v*motion.dt_s for v in self.rate)
+        if self.path is None: return
+        self.path=moved(self.path,forward,yaw);self.travelled+=forward
         if self.travelled>self.LIMIT_CM: self.reset()
 
-    def remember(self,path,half_cm): self.path=np.asarray(path,float);self.travelled=0.;self.half_cm=half_cm
+    def remember(self,path,half_cm):
+        self.path=np.asarray(path,float);self.travelled=self.blind_s=0.;self.half_cm=half_cm
 
     def nearby(self,points):
         """Indices of floor points (any order) that lie on the remembered road."""

@@ -126,6 +126,19 @@ class GroundGeometry:
         visible=(expected[:,0]>.03)&(expected[:,0]<.97)&(expected[:,1]<.96)
         return left,right,'' if visible.mean()<=.5 else 'visible-boundary-missing'
 
+    def regular_edges(self,center,left,right,aspect):
+        """The edges that run evenly beside the dashes; an uneven one becomes [].
+
+        How far one side is compared with the other does not matter here: the
+        owner's hand-drawn lane is 1.5 half lanes wide on the outside of the first
+        turn and .73 on its inside.
+        """
+        chain=self._extended(self.floor(center,aspect));out=[]
+        for edge in (left,right):
+            gap=_distances(self.floor(edge,aspect),chain)[0] if len(edge)>=3 else np.zeros(0)
+            out.append(edge if len(gap) and np.std(gap)/np.mean(gap)<.40 else [])
+        return out
+
     def solid_edge(self,center,pixels,aspect,sign):
         """Points of one ink component if it is a solid lane edge on that side.
 

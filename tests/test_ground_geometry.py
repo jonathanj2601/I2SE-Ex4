@@ -95,8 +95,35 @@ def test_car_outside_its_lane_is_never_reported_as_on_track(learned,side):
     assert drive(learned,[track(offset=side*3.4)]*6,72).state=='unknown'
 
 
-def test_missing_edge_that_should_be_visible_is_a_lost_track(learned):
-    assert drive(learned,[track(right=False)]*20,12).state!='measured'
+def test_clear_dashes_and_one_edge_keep_the_road_but_cannot_start_it(learned):
+    # The owner's rule: one missing edge must not outweigh continuous clear dashes.
+    assert drive(learned,[track(right=False)]*20,12).state=='measured'
+    learned.memory.reset();learned.previous=None
+    assert drive(learned,[track(right=False)]*20,32).state not in {'measured','inferred'}
+
+
+@pytest.mark.parametrize('side',[-1,1])
+def test_a_lane_twice_as_wide_on_one_side_does_not_stop_clear_dashes(learned,side):
+    # Real runs 20261229_173648 and _174357: 1.5 half lanes outside and .73 inside.
+    def uneven(ratio):
+        image=track(left=False,right=False);z=np.linspace(1.7,14,120)
+        for edge in (-1,1): draw(image,0*z+edge*LANE*(1+ratio*.55 if edge==side else 1-ratio*.27),z,INK,WIDTH)
+        return image
+    frames=[uneven(k/10) for k in range(1,11)]+[uneven(1)]*30
+    assert all(learned.process(f,12+i,(12+i)*.04).state=='measured' for i,f in enumerate(frames))
+
+
+def test_lost_dashes_end_the_road_even_with_both_edges(learned):
+    image=track();path=np.linspace(1.2,14,120);draw(image,0*path,path,PAPER,3*WIDTH)
+    states=[learned.process(image,12+i,(12+i)*.04).state for i in range(25)]
+    assert 'measured' not in states and states[-1]=='unknown'
+
+
+@pytest.mark.parametrize('side',[-1,1])
+def test_leaving_the_lane_with_one_edge_missing_is_still_a_loss(learned,side):
+    for i,offset in enumerate(np.linspace(0,3.4,60)):
+        result=drive(learned,[track(offset=side*offset,left=side>0,right=side<0)],12+i)
+        assert offset<=LANE or result.state in {'unknown','predicted'}
 
 
 def test_pencil_lines_and_smudge_do_not_move_the_center(learned):
