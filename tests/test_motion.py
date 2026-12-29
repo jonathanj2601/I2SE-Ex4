@@ -88,6 +88,33 @@ def test_the_place_of_the_car_in_a_turn_comes_from_the_dashes_it_passed():
     assert memory.offset(beside,trail=True) is None
 
 
+def tight_turn(radius=14.,seen=.5):
+    angle=np.linspace(seen,seen+.8,6);return np.column_stack((radius*(1-np.cos(angle)),6+radius*np.sin(angle)))
+
+
+def test_one_dash_is_enough_only_exactly_on_a_remembered_tight_turn():
+    # The end turns show one dash at a time.
+    memory=RoadMemory();road=tight_turn();memory.remember(road,6.2)
+    assert memory.offset(road[2:3]) is not None
+    assert memory.offset(road[2:3]+[[1.5,-1.5]]) is None
+    straight=remembered();assert straight.offset([[0.,14.]]) is None
+
+
+@pytest.mark.parametrize('inside',[2.,-.5])
+def test_the_solid_line_seen_beside_the_car_decides_in_a_wide_turn(inside):
+    # Run 20261229_185433: stopped 1.1-2.5 cm inside the line of a lane that is wider in the turn.
+    road=np.array([[-6.5,z] for z in (14.,17.,20.,23.)]);line=[[inside,z] for z in np.linspace(0.,6.,13)]
+    memory=RoadMemory();memory.remember(road,5.8);assert memory.offset(road,trail=True) is None
+    memory=RoadMemory();memory.remember(road,5.8,[[],line])
+    assert (memory.offset(road,trail=True) is not None)==(inside>.8)  # Past the line: still a lane exit.
+
+
+def test_fresh_dashes_correct_the_carried_road_but_never_renew_its_distance_limit():
+    memory=remembered();memory.advance(Motion(5.,0.,.04,True));before=memory.travelled
+    memory.extend([[1.,14.]]);assert memory.travelled==before and memory.path[:,0]==pytest.approx(.5)
+    end=len(memory.path);memory.extend([[4.,14.]]);assert len(memory.path)==end and memory.path[:,0]==pytest.approx(.5)
+
+
 def test_one_unreliable_motion_estimate_does_not_erase_the_road():
     # Real runs 20261229_173648 and _174357: it did, and the next frames stopped the car.
     memory=RoadMemory();memory.advance(Motion(.5,.01,.04,True));memory.remember([[0.,z] for z in range(12,30,3)],6.2)

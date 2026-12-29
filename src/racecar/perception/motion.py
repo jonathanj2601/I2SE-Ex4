@@ -44,7 +44,7 @@ class RoadMemory:
 
     def __init__(self): self.reset()
 
-    def reset(self): self.path=self.rate=None;self.passed=np.zeros((0,2));self.travelled=self.half_cm=self.blind_s=0.
+    def reset(self): self.path=self.rate=None;self.passed=np.zeros((0,2));self.edges=[self.passed]*2;self.travelled=self.half_cm=self.blind_s=0.
 
     def advance(self,motion):
         if motion is None: return
@@ -60,10 +60,14 @@ class RoadMemory:
         if self.path is None: return
         self.path=moved(self.path,forward,yaw);self.travelled+=forward
         if len(self.passed): self.passed=moved(self.passed,forward,yaw)
+        self.edges=[moved(e,forward,yaw) if len(e) else e for e in self.edges]
         if self.travelled>self.LIMIT_CM: self.reset()
 
-    def remember(self,path,half_cm):
+    def remember(self,path,half_cm,edges=()):
         path=np.asarray(path,float)
+        for i,edge in enumerate(edges):
+            fresh=np.asarray(edge,float).reshape(-1,2);old=self.edges[i]
+            self.edges[i]=np.vstack((old[old[:,1]>-6],fresh[fresh[:,1]<24]))[-200:]
         if self.path is not None and len(path)>1:
             # Dashes now under the car show where it is in the lane. Guessing that from
             # the nearest visible dash is up to .4 half lanes wrong inside a turn.
@@ -71,6 +75,22 @@ class RoadMemory:
             behind=(old-path[0])@(ahead/max(1e-9,np.linalg.norm(ahead)))
             self.passed=old[(behind<-1.)&(behind>-25.)]
         self.path=path;self.travelled=self.blind_s=0.;self.half_cm=half_cm
+
+    def extend(self,dashes):
+        """Correct the carried road by fresh dashes on it, also beyond its end.
+
+        Motion errors add up in a tight turn that shows one dash at a time. The
+        distance without a full measurement stays limited.
+        """
+        dashes=np.asarray(dashes,float);road=self.continued();a,b=road[:-1],road[1:]-road[:-1]
+        along=np.clip(((dashes[:,None]-a)*b).sum(axis=2)/np.maximum(1e-9,(b**2).sum(axis=1)),0,1)
+        beside=dashes[:,None]-a-along[...,None]*b;gap=np.linalg.norm(beside,axis=2);best=gap.argmin(axis=1)
+        rows=np.arange(len(dashes));on=gap[rows,best]<.30*self.half_cm
+        if on.any(): self.path=self.path+.5*np.median(beside[rows,best][on],axis=0)
+        for dash in dashes:
+            end=self.path[-1];ahead=end-self.path[-2];step=dash-end
+            if step@ahead>1.5*np.linalg.norm(ahead) and _distances(dash[None],self.continued())[0][0]<.30*self.half_cm:
+                self.path=np.vstack((self.path,dash))
 
     def nearby(self,points):
         """Indices of floor points (any order) that lie on the remembered road."""
@@ -84,11 +104,13 @@ class RoadMemory:
         With `trail`, the dashes already passed help to place the car in the lane.
         """
         if self.path is None or len(dashes)==0: return None
-        gap,side=_distances(np.asarray(dashes,float),self.path);on=gap<.30*self.half_cm
+        gap,side=_distances(np.asarray(dashes,float),self.continued());on=gap<.30*self.half_cm
         if not on[0] or on.mean()<.5: return None
         if on.sum()<2:
             distances=[_distances(np.asarray(e,float),self.path)[0] for e in edges if len(e)>=3]
-            if not any(.6*self.half_cm<np.median(d)<1.7*self.half_cm for d in distances): return None
+            # In a tight turn the only dash in view needs no edge if it lies exactly on the road.
+            exact=gap[0]<.12*self.half_cm and self._turning()
+            if not exact and not any(.6*self.half_cm<np.median(d)<2.6*self.half_cm for d in distances): return None
         offset=float(np.median((gap*side)[on]))
         # This is weaker evidence, so the car must also be well inside the lane.
         # Continue the road back to the car to tell. The passed dashes know better in
@@ -96,7 +118,29 @@ class RoadMemory:
         car=self._car(self.path)-offset
         if trail and len(self.passed) and abs(car)<.95*self.half_cm:
             car=self._car(np.vstack((self.passed,self.path)))-offset
-        return offset if abs(car)<.75*self.half_cm else None
+        if abs(car)<.75*self.half_cm: return offset
+        # Hand-drawn lanes get wider in turns: run 20261229_185433 stopped although the
+        # solid line it had seen was still beside the car. That line decides, if known.
+        return offset if trail and abs(car)<1.3*self.half_cm and self._within(car) else None
+
+    def _within(self,car):
+        """True if the solid line on the car's side, seen earlier, is still beside its body."""
+        edge=self.edges[1 if car>0 else 0];beside=edge[np.abs(edge[:,1]-2.5)<2.5]
+        return len(beside)>=5 and float(np.median(beside[:,0]))*(1 if car>0 else -1)>.8
+
+    def _turning(self):
+        """Is the remembered road a tight turn (radius below about 30 cm)?"""
+        step=np.diff(self.path,axis=0);heading=np.unwrap(np.arctan2(step[:,0],step[:,1]))
+        return len(step)>1 and abs(heading[-1]-heading[0])>.033*float(np.linalg.norm(step,axis=1).sum())
+
+    def continued(self):
+        """The remembered road with a few cm more of its last bend."""
+        if len(self.path)<3: return self.path
+        a,b=np.diff(self.path[-3:],axis=0);la,lb=(max(1e-6,float(np.linalg.norm(v))) for v in (a,b))
+        bend=np.clip((a[1]*b[0]-a[0]*b[1])/(la*lb)/((la+lb)/2),-.09,.09)*2.  # Radians per 2 cm.
+        angle=np.arctan2(b[0],b[1])+bend/2*lb/2;points=[self.path[-1]]
+        for _ in range(3): angle+=bend;points.append(points[-1]+2*np.array([np.sin(angle),np.cos(angle)]))
+        return np.vstack((self.path,points[1:]))
 
     @staticmethod
     def _car(road):

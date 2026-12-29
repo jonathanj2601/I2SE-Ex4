@@ -597,7 +597,7 @@ class RoadPerception:
             if offset is not None and not inferred:
                 # Short of a full lane check, but fresh ink lies on the known road.
                 state,center,score='inferred',dashes,.62;reason='dashes-on-remembered-road'
-                road=self.memory.path+(offset,0.)
+                road=self.memory.continued()+(offset,0.);self.memory.extend(self._on_floor(dashes,h))
             elif inferred:
                 state,center,left,right="inferred",inferred,il,ir
                 score=.60+.16*min(1,(len(inferred)-4)/3)
@@ -641,7 +641,8 @@ class RoadPerception:
         if valid:
             self.previous, self.previous_time = result, now
             self.ground.observe(center,left,right,h/self.width)
-            if self.ground.ready: self.memory.remember(self._on_floor(center,h),self.ground.half_width*CAMERA_HEIGHT_CM)
+            if self.ground.ready: self.memory.remember(self._on_floor(center,h),self.ground.half_width*CAMERA_HEIGHT_CM,
+                                                       [self._on_floor(e,h) if e else [] for e in (left,right)])
             if self.metric: self.metric.observe(center,left,right,now)
         elif state=='inferred' and self.metric:
             self.metric.support(center,now)
