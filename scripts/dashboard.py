@@ -8,7 +8,9 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
 
 if __name__=='__main__':
     import uvicorn
+    from racecar.runtime import request_full_speed
     from racecar.web.app import create_app
+    request_full_speed()
     parser=argparse.ArgumentParser(description='Offline dashboard; hardware disabled unless explicitly authorized')
     parser.add_argument('--host',default='127.0.0.1')
     parser.add_argument('--port',type=int,default=8000)

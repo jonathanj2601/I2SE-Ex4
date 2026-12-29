@@ -21,6 +21,29 @@ from .simulation.world import TrackWorld,SimConfig
 from .physical import CameraRun
 
 
+PREVIEW_S=.10  # Dashboard pictures while racing; perception and recording use every frame.
+
+
+def request_full_speed():
+    """Ask Windows not to move this process to its power-saving mode.
+
+    Windows may do that to a console hidden behind the browser. Forcing that mode
+    on the owner's laptop raised perception from 14 to 70 ms per picture.
+    """
+    import sys
+    if sys.platform!='win32': return False
+    import ctypes
+    from ctypes import wintypes
+
+    class Throttling(ctypes.Structure): _fields_=[(name,wintypes.ULONG) for name in ('version','control','state')]
+    kernel=ctypes.WinDLL('kernel32');kernel.GetCurrentProcess.restype=wintypes.HANDLE
+    kernel.SetProcessInformation.argtypes=(wintypes.HANDLE,ctypes.c_int,ctypes.c_void_p,wintypes.DWORD)
+    kernel.SetPriorityClass.argtypes=(wintypes.HANDLE,wintypes.DWORD)
+    process=kernel.GetCurrentProcess();never=Throttling(1,1,0)  # Execution speed: never throttled.
+    unthrottled=kernel.SetProcessInformation(process,4,ctypes.byref(never),ctypes.sizeof(never))
+    return bool(unthrottled) and bool(kernel.SetPriorityClass(process,0x8000))  # Above normal.
+
+
 class RuntimeService:
     def __init__(self,root,*,camera_source=None,allow_network=False,physical_profile=None,
                  allow_motors=False,operator_present=False):
@@ -31,7 +54,7 @@ class RuntimeService:
         self.frame_condition=threading.Condition(self.lock)
         self.status={'stage':'idle','mode':None,'safety_state':'disarmed','physical_verified':False,'frames':0}
         self.images={}
-        self.image_sequence=0
+        self.image_sequence=0;self.previewed=0.
         self.sync_serial=0
         self.worker=None
         self.stop_event=threading.Event()
@@ -72,6 +95,9 @@ class RuntimeService:
                 self.frame_condition.notify_all()
 
     def _preview(self,images):
+        if self.status.get('mode')=='physical-race':
+            if time.monotonic()-self.previewed<PREVIEW_S: return
+            self.previewed=time.monotonic()
         try: self.previews.put_nowait(images)
         except Full:
             try: self.previews.get_nowait()
