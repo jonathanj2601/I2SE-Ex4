@@ -101,13 +101,7 @@ def test_each_side_uses_its_own_verified_range():
     assert steering_range(mirrored,119)['straight_bytes']==9
 
 
-def test_throttle_rises_when_a_turn_slows_the_car_but_never_above_the_limit():
-    controller=centered(max_throttle=.8)
-    fast=follow(controller,[seen(STRAIGHT,40.)]*40)[-1].command.throttle
-    road=[(z*z/45,z) for _,z in STRAIGHT]
-    slow=follow(controller,[seen(road,8.,8*.04/22)]*25,1_000_000_000+40*FRAME_NS)
-    assert fast<.7*.8 and slow[-1].command.throttle==pytest.approx(.8)
-    assert max(p.command.throttle for p in slow)<=.8+1e-9
+TURN=[(z*z/45,z) for _,z in STRAIGHT]
 
 
 FAST=dict(throttle_span=60.,curve_cms=23.)  # Profile limit 192.
@@ -125,19 +119,33 @@ def drive(controller,road,seconds,plant,speed=0.,reliable=True,start=1_000_000_0
     return history
 
 
-@pytest.mark.parametrize('per_byte',[.9,1.35,1.9])
-def test_the_target_speed_is_reached_without_a_large_overshoot(per_byte):
-    controller=centered(**FAST);history=drive(controller,GENTLE,8.,lambda b:max(0,b-6)*per_byte)
-    speeds=[v for v,_,_ in history];goal=controller.config.curve_cms
-    assert np.mean(speeds[-40:])==pytest.approx(goal,rel=.1) and max(speeds)<(1.2 if per_byte<1.5 else 1.45)*goal
+def pulse(controller,road,seconds,mean,swing=8.,**options):
+    """The real car: its speed swings twice a second whatever the throttle does."""
+    sent=[];start=options.get('start',1_000_000_000)
+    for i in range(round(seconds/.04)):
+        p=controller.plan(seen(road,max(0.,mean+swing*np.sin(i*.04*4*np.pi))),start+i*FRAME_NS)
+        sent.append(128+(4+controller.config.throttle_span*p.command.throttle if p.command.throttle else 0.))
+    return np.array(sent)
 
 
-def test_the_correction_learned_in_a_turn_is_not_kept_on_the_straight():
-    controller=centered(**FAST);road=[(z*z/45,z) for _,z in STRAIGHT]
-    turn=drive(controller,road,6.,lambda b:max(0,b-6)*.4)
-    gentle=drive(controller,[(z*z/110,z) for _,z in STRAIGHT],4.,lambda b:max(0,b-6)*1.35,speed=turn[-1][0],start=7_000_000_000)
-    assert turn[-1][0]>12 and turn[-1][1]>160  # More throttle than a gentle curve needs.
-    assert max(v for v,_,_ in gentle)<1.45*23
+@pytest.mark.parametrize('span,curve',[(12.,12.5),(20.,14.6),(28.,16.7),(60.,23.)])
+def test_the_throttle_in_a_turn_is_steady_although_the_speed_pulses(span,curve):
+    # Run 20261229_182946: it followed the pulse, went to neutral and the car stood still.
+    controller=centered(throttle_span=span,curve_cms=curve);sent=pulse(controller,TURN,6.,curve)[40:]
+    assert np.ptp(sent)<=1.5 and sent.min()>=142 and sent.max()<=132+span
+    assert sent.mean()==pytest.approx(128+controller.hold.base,abs=controller.hold.LARGEST+.1)
+
+
+def test_one_smooth_reduction_leads_from_the_straight_into_a_turn():
+    controller=centered(throttle_span=20.,curve_cms=14.6);road=[(0.,z) for z in np.linspace(13,60,16)]
+    before=pulse(controller,road,3.,18.);after=pulse(controller,TURN,3.,16.,start=4_000_000_000)
+    assert before[-1]==152 and after[-1]>=142 and np.abs(np.diff(np.r_[before[-1],after])).max()<=.81
+    lowest=int(np.argmin(after));assert np.diff(after[:lowest+1]).max()<=1e-6 and after[lowest:].max()-after.min()<=1.
+
+
+def test_a_car_too_fast_or_too_slow_for_a_turn_is_corrected_slowly():
+    fast,slow=(pulse(centered(throttle_span=20.,curve_cms=14.6),TURN,6.,mean,2.) for mean in (30.,3.))
+    assert 142<=fast[-1]<146 and slow[-1]==152 and max(np.abs(np.diff(v[20:])).max() for v in (fast,slow))<=.81
 
 
 def test_a_clear_straight_gets_the_whole_limit_and_a_curve_ahead_brakes_in_time():
@@ -168,10 +176,6 @@ def test_an_unmeasured_speed_never_raises_the_throttle():
     assert before>144 and max(blind)<=before+.1 and max(blind[10:])<=144.01
 
 
-def test_a_car_that_is_too_fast_coasts():
-    controller=centered(**FAST);assert drive(controller,STRAIGHT,1.,lambda b:60.,speed=60.)[-1][1]==128
-
-
 def test_a_stalled_car_gets_the_limit_and_then_neutral_for_good():
     controller=centered();plans=[p for _,_,p in drive(controller,STRAIGHT,5.,lambda b:0.)]
     stopped=next(i for i,p in enumerate(plans) if p.reason=='stalled')
@@ -189,6 +193,12 @@ def test_a_visible_curve_slows_the_car_before_it_arrives():
     controller=centered(**FAST);far=[(0. if z<20 else (z-20)**2/30,z) for _,z in STRAIGHT]
     plain=follow(centered(**FAST),[seen(STRAIGHT)]*3)[-1];early=follow(controller,[seen(far)]*3)[-1]
     assert early.target_speed_mps<plain.target_speed_mps-.05
+
+
+def test_a_short_loss_in_a_turn_lowers_the_throttle_gradually():
+    controller=centered(throttle_span=20.,curve_cms=14.6);pulse(controller,TURN,3.,14.)
+    sent=[132+20*p.command.throttle for p in follow(controller,[lost(8.)]*12,4_000_000_000)]
+    assert sent==sorted(sent,reverse=True) and sent[4]>142 and sent[-1]>=138
 
 
 def test_short_loss_keeps_steering_and_recovers_quickly():

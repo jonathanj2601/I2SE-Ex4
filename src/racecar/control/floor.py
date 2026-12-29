@@ -62,7 +62,7 @@ class FloorConfig:
     brake_reserve_cm: float = 3.
     throttle_dead: float = 4.       # Throttle bytes above neutral at the smallest request ...
     throttle_span: float = 12.      # ... and from there to the active limit.
-    throttle_rise: float = 40.      # Bytes per second.
+    throttle_rise: float = 40.      # Bytes per second when starting from rest.
     stall_s: float = 2.5            # At the limit without any motion.
     # Short loss: see `loss_progress`.
     loss_time_s: float = .80
@@ -127,78 +127,60 @@ class SteeringModel:
 
 
 class SpeedHold:
-    """Holds a target speed with the speed measured from the floor picture.
+    """The whole active limit on a clear straight, one steady throttle in turns.
 
-    Recordings 20261229 at byte 144 give the starting point: about 1.35 cm/s per
-    byte above 134 on a straight. Run 180320, with the wider steering, lost only about
-    1 cm/s in the tightest turns. How that continues above 144 is unknown, so the small
-    loss is assumed and the measured error adds the rest, separately for straights and
-    for turns. The correction learned in one turn is then ready for the next and does
-    not push the car on the straight between them.
+    Run 20261229_180320 took every turn cleanly at a constant byte 144, about 11 cm/s on
+    average, although its speed pulsed between 6 and 15. Run _182946 followed that pulse
+    with the throttle at 152, reached neutral several times and stood still. So the
+    pulse is left alone: each step has a base throttle for turns, and only the average
+    speed corrects it, slowly and by a few bytes. Bytes here count above neutral.
     """
-    PER_BYTE,MOVING=1.35,6.          # cm/s per byte; first moving byte above neutral.
-    BEND,LOST=(0.,.015,.03,.05),(0.,.4,.6,1.)
-    TIGHT=(0.,.018,.026,.035),(0.,.1,.9,1.)  # How much of the turn correction a bend uses.
-    LAG_S=.6                         # Speed follows the throttle this slowly.
-    PROPORTIONAL,INTEGRAL=.7,1.1     # Bytes per cm/s, and per cm/s and second.
-    LARGEST=70.                      # Bytes of learned correction.
+    TURN_BYTE,TURN_CMS=16.,11.
+    PER_BYTE=1.3                     # cm/s per byte: 12.5 on straights at 144, about 23 at 152.
+    KEEP=14.                         # Byte 142 keeps the car rolling; only a lost road goes lower.
     MODEST=16.                       # Byte 144: the only throttle allowed without a measured speed.
+    AVERAGE_S=.6                     # Longer than one pulse.
+    CORRECTION,CORRECTION_RATE,LARGEST=.3,4.,3.  # Bytes/s per cm/s, bytes/s, bytes.
+    CHANGE=20.                       # Bytes per second, once the car is rolling.
 
     def __init__(self,config): self.config=config;self.reset()
 
     def reset(self):
-        self.straight=self.turn=self.expected=self.offset=0.;self.blind_s=self.stalled_s=0.
-        self.targets=deque(maxlen=60);self.smooth=self.filtered=0.;self.started=False
+        self.average=self.correction=self.offset=self.blind_s=self.stalled_s=0.;self.full=False
+
+    @property
+    def highest(self): return self.config.max_throttle*self.config.throttle_span+self.config.throttle_dead
+
+    @property
+    def base(self): return min(self.highest,self.TURN_BYTE+(self.config.curve_cms-self.TURN_CMS)/self.PER_BYTE)
 
     def target(self,clear_cm):
         """Speed from which the car still slows to the curve speed within a clear distance."""
         cfg=self.config;room=max(0.,clear_cm-cfg.brake_reserve_cm)
         return min(cfg.cruise_cms,math.sqrt(cfg.curve_cms**2+2*cfg.brake_cms2*room))
 
-    def update(self,goal,bend,bend_now,speed,measured,dt,now_ns):
-        """Throttle request (0-1 of the active limit) for a goal in cm/s and a bend about to be driven."""
-        if measured and goal>self.config.curve_cms+1 and goal>speed+1.5: return self._full(speed,dt,now_ns)
-        cfg=self.config;full=goal;highest=cfg.max_throttle*cfg.throttle_span+cfg.throttle_dead
-        if not self.started: self.started,self.smooth=True,(self.MODEST-self.MOVING)*self.PER_BYTE;self.expected=self.filtered=speed
-        # The throttle rises gradually, so the speed the car should have does too.
-        self.smooth=min(goal,self.smooth+self.PER_BYTE*cfg.throttle_rise*.7*dt);goal=self.smooth
-        due=[t for stamp,t in self.targets if stamp<=now_ns-int(cfg.delay_s*1e9)]
-        self.targets.append((now_ns,goal))
-        reach=max(0.,(highest-self.MOVING)*self.PER_BYTE)
-        if due: self.expected+=(min(due[-1],reach)-self.expected)*min(1.,dt/self.LAG_S)
-        self.filtered+=(self.expected-self.filtered)*min(1.,dt/.12)  # As the measured speed is.
-        error=self.filtered-speed;tight=np.interp(bend_now,*self.TIGHT)
+    def update(self,goal,speed,measured,dt):
+        """Throttle request (0-1 of the active limit); goal is the `target` of the road ahead."""
+        cfg=self.config;highest,base,curve=self.highest,self.base,cfg.curve_cms
         self.blind_s=0. if measured else self.blind_s+dt
-        if measured:
-            # At the limit a further rise is only stored up and would overshoot later. While
-            # braking, being too fast says nothing about the throttle that a turn needs.
-            if full<=cfg.curve_cms+1 and (error<0 or self.offset<highest-.5):
-                change=self.INTEGRAL*error*dt
-                self.straight=float(np.clip(self.straight+(1-tight)*change,-self.LARGEST,self.LARGEST))
-                self.turn=float(np.clip(self.turn+tight*change,-self.LARGEST,self.LARGEST))
-            self.stalled_s=self.stalled_s+dt if speed<1. and self.offset>=highest-.5 else 0.
-        ahead=float(np.interp(bend,self.BEND,self.LOST));share=float(np.interp(bend,*self.TIGHT))
-        wanted=self.MOVING+(goal+ahead)/self.PER_BYTE+(1-share)*self.straight+share*self.turn
-        if measured: wanted+=self.PROPORTIONAL*float(np.clip(error,-15,10))
+        if measured: self.average+=(speed-self.average)*min(1.,dt/self.AVERAGE_S)
+        # Once braking has begun, only a clearly longer straight ends it.
+        self.full=goal>(max(self.average,curve)+1 if self.full else max(self.average+3,curve+6))
+        if self.full: wanted=highest
+        else:
+            if measured:
+                step=float(np.clip(self.CORRECTION*(curve-self.average),-self.CORRECTION_RATE,self.CORRECTION_RATE))*dt
+                # A car that hardly moves may slowly get the whole limit.
+                most=highest-base if self.average<.35*curve else max(self.LARGEST,self.correction-self.CORRECTION_RATE*dt)
+                self.correction=float(np.clip(self.correction+step,-self.LARGEST,most))
+            wanted=min(highest,max(self.KEEP,base+self.correction))
         # A guess is never a reason for more throttle.
-        if not measured: wanted=min(wanted,max(self.offset,min(highest,self.MODEST)))
-        if self.blind_s>.4: wanted=min(wanted,self.MODEST)
-        if measured and speed>max(1.35*full,full+6): wanted=0.  # Too fast: coast.
-        self.offset=float(np.clip(min(wanted,max(self.offset,cfg.throttle_dead)+cfg.throttle_rise*dt),0,highest))
-        return float(np.clip((self.offset-cfg.throttle_dead)/cfg.throttle_span,0,cfg.max_throttle))
-
-
-    def _full(self,speed,dt,now_ns):
-        """The whole active limit on a clear straight, reached at the usual rate.
-
-        Nothing is learned here: at the limit the speed is not held, only reached.
-        Braking then starts from the speed the car really has.
-        """
-        cfg=self.config;highest=cfg.max_throttle*cfg.throttle_span+cfg.throttle_dead
-        self.started=True;self.blind_s=0.;self.smooth=self.expected=self.filtered=speed
-        self.targets.append((now_ns,speed))
-        self.stalled_s=self.stalled_s+dt if speed<1. and self.offset>=highest-.5 else 0.
-        self.offset=min(highest,max(self.offset,cfg.throttle_dead)+cfg.throttle_rise*dt)
+        if not measured: wanted=min(wanted,max(self.offset,self.MODEST))
+        if self.blind_s>.4: wanted,self.offset=min(wanted,self.MODEST),min(self.offset,self.MODEST)
+        rise=self.CHANGE if self.offset>=self.KEEP else cfg.throttle_rise
+        offset=max(self.offset,cfg.throttle_dead)
+        self.offset=float(np.clip(wanted,offset-self.CHANGE*dt,min(highest,offset+rise*dt)))
+        if measured: self.stalled_s=self.stalled_s+dt if speed<1. and self.offset>=highest-.5 else 0.
         return float(np.clip((self.offset-cfg.throttle_dead)/cfg.throttle_span,0,cfg.max_throttle))
 
 
@@ -337,10 +319,10 @@ class FloorController:
         # The path already starts where the car will be when this command takes effect.
         # Road that is not in view may be a curve, so it does not count as clear.
         # One badly placed dash must not brake the car, hence the median of five pictures.
-        self.odometer+=travelled;self.curve_at.append(self.odometer+self._clear(ahead))
+        self.odometer+=travelled;self.curve_at.append(self.odometer+(self._clear(ahead) if max(bend,now_bend)<TURNING else 0.))
         clear=float(np.median(self.curve_at))-self.odometer
-        goal=self.hold.target(clear if max(bend,now_bend)<TURNING else 0.)
-        throttle=self.hold.update(goal,bend,now_bend,self.speed,bool(motion and motion['reliable']),dt,now_ns)
+        goal=self.hold.target(clear)
+        throttle=self.hold.update(goal,self.speed,bool(motion and motion['reliable']),dt)
         if self.hold.stalled_s>cfg.stall_s:
             self.stalled=True;return self._stop(now_ns,'stalled')
         if loss==0.: self.held=throttle
