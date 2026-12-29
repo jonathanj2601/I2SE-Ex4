@@ -4,9 +4,15 @@
 
 The owner's camera report verified H.264, 1280x720, 1491 frames, approximately
 24.997 source-PTS FPS and zero interruptions. Its old configured 60-second timeout
-ended that diagnostic. Motor direction, neutral, emergency stopping, communication
-loss, floor dynamics and actual autonomous laps have NOT been verified. No physical
-race or external race video is claimed.
+ended that diagnostic. The owner later verified neutral, steering, throttle, STOP and
+link-loss stopping up to byte 144. Driving tests on Track 2 on 28 December ended in
+track loss after part of a lap. No physical lap or external race video is claimed.
+
+## Simulated laps on the real Track 1 photo
+
+One clockwise lap takes 46.5, 21.2, 14.2 and 10.5 s at 7, 15, 22 and 30 cm/s, and
+four laps take 57.3 s at 22 cm/s. Track 2 stops at about 0.4 lap. Conditions and
+failures: DIAGNOSIS.md. These are not physical results.
 
 ## Synthetic comparison
 

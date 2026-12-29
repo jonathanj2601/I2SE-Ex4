@@ -16,6 +16,7 @@ and software tests do not replace this evidence. No actual race video exists yet
    keep its evidence rather than removing the failure.
 5. Preserve session ID/configuration, original.mp4 (or documented original.nut),
    overlay.mp4, telemetry.csv, diagnostics, manifest, external video and marker times.
+   `scripts\combine_videos.cmd` joins the external video and the overlay at real speed.
 6. Run verify-recording and review source/overlay/frame correspondence. Obtain real
    lap times and containment judgments from the footage; physical lap counting is
    not independently certified by the current dashboard.

@@ -20,7 +20,8 @@ run.cmd verify-recording recordings\SESSION_ID
 ```
 
 [Installation and offline restore](docs/INSTALLATION.md) ·
-[Exact finals/hardware instructions in Hebrew](docs/FINALS_HE.md) ·
+[Physical session guide in Hebrew](docs/SESSION_HE.md) ·
+[Hardware checks in Hebrew](docs/FINALS_HE.md) ·
 [Requirement-by-requirement audit](docs/REQUIREMENTS_AUDIT.md)
 
 ## Implemented
@@ -54,8 +55,10 @@ These are simulated results, not proof of physical racing or universal robustnes
 A complete 1505-frame known no-track clip was rejected; this is not a general
 false-positive guarantee. Tests and current evidence are in PROJECT_STATUS.md.
 
-Physical steering/throttle, firmware link-loss stopping, floor performance and
-actual iPhone USB reachability remain unverified. A physical lap is a mandatory
+The owner verified neutral, steering bytes 96/160, throttle, STOP and link-loss
+stopping up to throttle byte 144. No physical lap was completed yet; Track 1 laps are
+simulated only and Track 2 still fails in simulation ([diagnosis](docs/DIAGNOSIS.md)).
+Actual iPhone reachability remains unverified. A physical lap is a mandatory
 remaining acceptance gate. Never mark private verification flags true without
 performing the tests. The image-space baseline can be tested after basic hardware
 checks; metric racing additionally requires measured camera/dynamics calibration.
