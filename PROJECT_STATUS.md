@@ -8,4 +8,5 @@ Updated 29 December 2026.
 - **Tests:** see [TESTING.md](docs/TESTING.md).
 - **Left for the owner:** the demonstration in class, and opening the web page on a real
   phone. The full list is in [REQUIREMENTS_AUDIT.md](docs/REQUIREMENTS_AUDIT.md).
-- **Private, not in Git:** recordings, videos, course files, track photos, car profiles.
+- **In Git:** the combined video and CSV of the four-lap run, in [demo](demo).
+- **Private, not in Git:** all other recordings and videos, course files, track photos, car profiles.

@@ -2,6 +2,7 @@
 
 ## Physical result: 4 laps in 51.6 seconds
 
+[Video](../demo/four_laps_combined.mp4) · [telemetry](../demo/telemetry.csv).
 Recording `20261229_200012_60d361fc`, Track 1 (hand-drawn, 160 x 60 cm), clockwise,
 29 December 2026. One autonomous 60-second run, throttle limit byte 152, target speed
 26 cm/s on straights and 18 cm/s in turns. The run ended at its time limit, not by a fault.
@@ -44,7 +45,7 @@ Distances are the car's own estimate.
 | 200012 | 1 | 152 | **4 laps in 51.6 s** |
 
 Test drives on 28 December, partly on Track 2, completed no lap. The causes and fixes are in
-[DIAGNOSIS.md](DIAGNOSIS.md) and, in short, in [DEFENSE_HE.md](DEFENSE_HE.md).
+[DIAGNOSIS.md](DIAGNOSIS.md).
 
 ## Simulated laps on the real Track 1 photo
 

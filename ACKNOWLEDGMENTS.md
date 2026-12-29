@@ -9,5 +9,5 @@ The course assignment, supplied videos/photos and starter repository informed pr
 requirements/protocol investigation. Their raw documents, images, recordings and
 starter source are not redistributed. Packet layout is independently encoded as a
 functional interoperability interface and was confirmed on the owner's car.
-AI assistance and the student's responsibility for understanding/reviewing the code
-are disclosed in AI_USAGE.md. No physical results or development history are invented.
+AI tools assisted in the development; the student is responsible for understanding and
+reviewing the code. No physical results or development history are invented.

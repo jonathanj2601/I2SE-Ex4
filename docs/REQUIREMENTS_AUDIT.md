@@ -20,7 +20,7 @@ Checked on 29 December 2026 against the complete assignment text, after the four
 | 13 | "training mechanism & benchmark ... both in simulation and on real videos" | Done | TUNING_AND_BENCHMARKS.md; parameter tuning, no neural training |
 | 14 | "Define a testing strategy" | Done | TESTING.md and the test suite |
 | 15 | "Perform a set of races; make sure to record everything" | Done | Every run is recorded; table of runs in RACE_RESULTS.md |
-| 16 | "Original video, Overlay Video, CSV file with <time, frame. wheel, and speed>" | Done | Recording 20261229_200012_60d361fc, kept outside Git |
+| 16 | "Original video, Overlay Video, CSV file with <time, frame. wheel, and speed>" | Done | Recorded for every run. In Git: the [CSV](../demo/telemetry.csv) and the [combined video](../demo/four_laps_combined.mp4) of the four-lap run |
 | 17 | "at the original video frame rate" | Done | `verify-recording`: valid, 1580 rows for 1580 frames |
 | 18 | "well-recorded demo in class" | **Open** | Owner, in class |
 | 19 | "short description of the framework results" | Done | README.md, RACE_RESULTS.md |

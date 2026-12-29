@@ -4,7 +4,7 @@ The class demonstration must include actual autonomous driving on the real track
 original car FPV, an annotated FPV derivative with Wheel/speed/confidence/geometry,
 native-rate telemetry and a manually filmed external iPhone video. Synthetic laps
 and software tests do not replace this evidence. The run of 29 December 2026 has all of
-these files; they are kept outside Git. The demonstration in class is still to be done.
+these files; the combined video and the CSV are in [demo](../demo). The demonstration in class is still to be done.
 
 1. Verify the hardware and stopping behavior in FINALS_HE.md before floor racing.
 2. Start the external iPhone recording before the run; keep the whole car/track in
@@ -25,5 +25,5 @@ these files; they are kept outside Git. The demonstration in class is still to b
    choices and AI assistance. Show offline startup and the smartphone UI separately.
 
 Only reviewed public source/docs are pushed. Raw assignment material, references,
-private photos, profiles and recordings stay outside Git. The owner submits the
+private photos, profiles and all other recordings stay outside Git. The owner submits the
 repository link and class evidence; no submission form is filled automatically.
