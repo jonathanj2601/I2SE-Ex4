@@ -108,7 +108,7 @@ def test_v2_uses_only_verified_and_measured_bytes(tmp_path):
     with pytest.raises(ValueError,match='contradict'): profile_v2.build(ORIGINAL,tmp_path,[measured(b,.003) for b in (118,96,160,150)])
 
 
-@pytest.mark.parametrize('change',[{'steering_right':184},{'steering_left':88},{'throttle_forward':148},{'throttle_forward':192},{'throttle_forward':200}])
+@pytest.mark.parametrize('change',[{'steering_right':184},{'steering_left':88},{'throttle_forward':152},{'throttle_forward':192},{'throttle_forward':200}])
 def test_wider_ranges_without_measurements_are_refused(tmp_path,change):
     path=tmp_path/'p.json';path.write_text(json.dumps({**ORIGINAL,'actuator_calibration':{**ORIGINAL['actuator_calibration'],**change}}))
     with pytest.raises(PermissionError): load_verified_profile(path)
@@ -121,18 +121,18 @@ def test_throttle_limit_rises_one_step_after_a_clean_lap_and_a_stop_check(tmp_pa
     def stop_check(byte,seen=True,age=0):
         (tmp_path/f'a{byte}.json').write_text(json.dumps({'raised_stop_check':True,'operator_saw_stop':seen,'plan':{'throttle':byte},'finished_unix_s':time.time()-age}))
     step=lambda byte,s=session:profile_v2.change_throttle(profile,byte,tmp_path,s)
-    stop_check(152)
-    with pytest.raises(PermissionError,match='one step'): step(152)
+    stop_check(160)
+    with pytest.raises(PermissionError,match='one step'): step(160)
     for options in (dict(seen=False),dict(age=25*3600)):
-        stop_check(148,**options)
-        with pytest.raises(PermissionError,match='STOP check'): step(148)
-    stop_check(148)
-    with pytest.raises(PermissionError,match='clean lap'): step(148,None)
+        stop_check(152,**options)
+        with pytest.raises(PermissionError,match='STOP check'): step(152)
+    stop_check(152)
+    with pytest.raises(PermissionError,match='clean lap'): step(152,None)
     for change,text in (({'error':'lost'},'fault'),({'throttle_limit':140},'not 144'),({'laps':0},'full lap'),({'mode':'camera-preview'},'physical')):
         run.clear();run.update(good|change)
-        with pytest.raises(PermissionError,match=text): step(148)
+        with pytest.raises(PermissionError,match=text): step(152)
     # Every approved step, in order, up to 192 and not beyond.
-    for byte in (148,152,156,160,168,176,184,192):
+    for byte in (152,160,168,176,184,192):
         run.clear();run.update(good|{'throttle_limit':profile['actuator_calibration']['throttle_forward']});stop_check(byte);profile=step(byte)
     path=tmp_path/'v2.json';profile_v2.save(profile,path);assert load_verified_profile(path)[1].throttle_forward==192
     for byte in (164,200):

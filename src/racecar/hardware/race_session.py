@@ -162,6 +162,13 @@ class Guide:
         self.folder.mkdir(parents=True,exist_ok=True)
         with (self.folder/'summary.txt').open('a',encoding='utf-8') as file: file.write(f'[{datetime.now():%Y-%m-%d %H:%M}]\n{text}\n\n')
 
+    def pending(self):
+        """A step chosen before the list of steps changed becomes the next one of today."""
+        limit=self.limit()
+        if self.state.get('raise_to') and self.state['raise_to'] not in THROTTLES:
+            self.keep(raise_to=next((byte for byte in THROTTLES if byte>limit),None))
+        return self.state.get('raise_to')
+
     def limit(self): return load_verified_profile(self.profile)[1].throttle_forward
 
     def cool(self,start=False):
@@ -185,7 +192,7 @@ class Guide:
     def session(self):
         self.title('RACE SESSION. Type QUIT at any question to stop. It resumes later.')
         self.processor();self.connect();self.cool();self.bench();self.steering();self.first_profile()
-        if self.state.get('raise_to'): self.raise_step()
+        if self.pending(): self.raise_step()
         while True: self.race_once();self.bench()
 
     def processor(self):
@@ -357,7 +364,7 @@ class FastGuide(Guide):
         if self.hardware.dashboard_open(): raise Leave('Another dashboard is already open. Close its window (Ctrl+C), then run the same command.')
         while True:
             self.cool()
-            if self.state.get('raise_to'): self.raise_step()
+            if self.pending(): self.raise_step()
             self.race_once()
 
     def cool(self,start=False):

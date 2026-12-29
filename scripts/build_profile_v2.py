@@ -2,7 +2,7 @@
 
   build_profile_v2.py                                   build from the raised steering steps, limit 144
   build_profile_v2.py --phone                           the same, corrected by phone measurements
-  build_profile_v2.py --throttle 148 --clean-lap NAME   one step up after a clean lap at the current limit
+  build_profile_v2.py --throttle 152 --clean-lap NAME   one step up after a clean lap at the current limit
   build_profile_v2.py --throttle 144                    back down
 """
 import argparse

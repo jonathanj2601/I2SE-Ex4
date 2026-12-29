@@ -87,10 +87,10 @@ def profile(car): return load_verified_profile(car.root/'local/hardware-working-
 
 def test_from_the_bench_to_the_next_throttle_step(car):
     original=(car.root/'local/hardware-working-car.json').read_bytes()
-    hardware,_=car([*READY,*RUN,'CLEAN LAP','RAISE 148','',RAISED_ACK,'ARM REAL CAR','STOPPED',*RUN,'LEFT LANE','LOWER 144',''],[{},{}])
+    hardware,_=car([*READY,*RUN,'CLEAN LAP','RAISE 152','',RAISED_ACK,'ARM REAL CAR','STOPPED',*RUN,'LEFT LANE','LOWER 144',''],[{},{}])
     assert hardware.sent[:2]==[('probe',128,128),('probe',128,144)]
     assert all(s[2]==128 for s in hardware.sent if s[0]=='probe' and s[1]!=128)
-    assert [s for s in hardware.sent if s[0]!='probe']==[('race',144),('stop',148),('race',148)]
+    assert [s for s in hardware.sent if s[0]!='probe']==[('race',144),('stop',152),('race',152)]
     used=profile(car);assert (used.steering_left,used.steering_center,used.steering_right,used.throttle_forward)==(80,119,192,144)
     assert (car.root/'local/hardware-working-car.json').read_bytes()==original
     text='\n'.join(car.said);assert 'Lap times:' in text and 'Smallest margin' in text and text.isascii()
@@ -108,10 +108,10 @@ def test_a_right_limit_below_184_stops_before_any_lap(car):
 
 def test_it_resumes_after_an_interruption_without_repeating_measurements(car):
     car([*BENCH,*steps(168,176,184,192),SECURED,'NEUTRAL VERIFIED','88','FARTHER',''])  # The left side was not finished.
-    hardware,guide=car(['',*steps(88,80,72),'','I CHECKED THIS',*RUN,'CLEAN LAP','RAISE 148','QUIT'],[{}])
-    assert guide.state['raise_to']==148 and [s[1] for s in hardware.sent[:3]]==[88,80,72] and profile(car).throttle_forward==144
+    hardware,guide=car(['',*steps(88,80,72),'','I CHECKED THIS',*RUN,'CLEAN LAP','RAISE 152','QUIT'],[{}])
+    assert guide.state['raise_to']==152 and [s[1] for s in hardware.sent[:3]]==[88,80,72] and profile(car).throttle_forward==144
     hardware,_=car(['',RAISED_ACK,'ARM REAL CAR','STOPPED'])  # The STOP check comes next, not another lap.
-    assert hardware.sent==[('stop',148)] and profile(car).throttle_forward==148
+    assert hardware.sent==[('stop',152)] and profile(car).throttle_forward==152
 
 
 @pytest.mark.parametrize('answers',[['','yes'],['',SECURED,'no'],['',SECURED,'STILL','']])
@@ -122,7 +122,7 @@ def test_a_missing_confirmation_sends_nothing_more(car,answers):
 
 def test_arming_words_are_needed_for_every_run_and_a_failed_stop_check_keeps_the_limit(car):
     hardware,_=car([*READY,'PREVIEW','arm']);assert not any(s[0]=='race' for s in hardware.sent)
-    hardware,guide=car(['',*RUN,'CLEAN LAP','RAISE 148','',RAISED_ACK,'ARM REAL CAR','no'],[{}])
+    hardware,guide=car(['',*RUN,'CLEAN LAP','RAISE 152','',RAISED_ACK,'ARM REAL CAR','no'],[{}])
     assert profile(car).throttle_forward==144 and guide.state['raise_to'] is None
 
 
@@ -175,12 +175,29 @@ def test_fast_steps_need_a_clean_lap_and_one_stop_check_per_new_value(car):
     car([*READY])
     hardware,_=car(['START','N','N','START','Y','N',RAISED_ACK,'ARM REAL CAR','STOPPED','START','P','START','Y','N','START','QUIT'],
                    [{},{},LOST,{},LOST],guide=FastGuide)
-    assert hardware.sent==[('race',144),('race',144),('stop',148),('race',148),('race',144),('race',148)]
+    assert hardware.sent==[('race',144),('race',144),('stop',152),('race',152),('race',144),('race',152)]
 
 
 def test_a_failed_stop_check_keeps_the_limit_in_fast_laps(car):
     car([*READY]);hardware,guide=car(['START','Y','N',RAISED_ACK,'ARM REAL CAR','no'],[{}],guide=FastGuide)
-    assert profile(car).throttle_forward==144 and guide.state['raise_to'] is None and hardware.sent[-1]==('stop',148)
+    assert profile(car).throttle_forward==144 and guide.state['raise_to'] is None and hardware.sent[-1]==('stop',152)
+
+
+def test_a_step_chosen_before_the_steps_changed_continues_with_the_confirmed_clean_lap(car):
+    car([*READY]);car(['START','Y','N','QUIT'],[{}],guide=FastGuide);_,guide=car([],guide=FastGuide);guide.keep(raise_to=148)
+    hardware,_=car([RAISED_ACK,'ARM REAL CAR','STOPPED','QUIT'],guide=FastGuide)  # No new run at 144.
+    assert hardware.sent==[('stop',152)] and profile(car).throttle_forward==152
+
+
+def test_laps_are_counted_when_the_measured_turning_is_too_small(tmp_path):
+    # Run 20261229_180320: the picture showed .62 of the real turning; two laps were counted as one.
+    session=recording(tmp_path,laps=2.4);file=session/'diagnostics.jsonl';rows=[json.loads(v) for v in file.read_text().splitlines()]
+    lap=180+2*math.pi*25;way=0.
+    for row in rows:
+        motion=row['evidence']['motion'];at=way%lap;way+=motion['forward_cm']
+        motion['yaw_rad']*=.62;motion['yaw_rad']-=motion['forward_cm']*.004*(120<at<160)
+    file.write_text('\n'.join(map(json.dumps,rows)));run=analyze(session)
+    assert run['laps']==2 and run['lap_times_s']==pytest.approx([lap/14]*2,abs=.5)
 
 
 def test_fast_laps_refuse_without_the_earlier_checks(car):

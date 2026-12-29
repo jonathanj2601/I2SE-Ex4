@@ -65,11 +65,11 @@ for throttle it only says to raise 138 slowly.
 - `scripts/steering_steps`: raised wheels, motor byte always 128, one approved step at a
   time, 0.8 s. The first step without extra angle, or any doubt, ends the side.
 - `floor_measure --wide-steering`: only a byte that passed that check; at most 4 s.
-- `floor_measure --above-144`: 148-160 on the floor, after a raised STOP check at the same
+- `floor_measure --above-144`: 152 or 160 on the floor, after a raised STOP check at the same
   byte. 168-192 exist only as that raised STOP check.
 - `scripts/build_profile_v2`: writes only `local/hardware-working-car-v2.json`. The
   profile loader refuses wider bytes that are not recorded as measured, and any
-  throttle above 192. Its limit rises one step (144, 148, 152, 156, 160, 168, 176, 184,
+  throttle above 192. Its limit rises one step (144, 152, 160, 168, 176, 184,
   192) after a recorded lap without a fault, the owner's CLEAN LAP and a STOP check.
 - `scripts/race_session` orders these tools and skips no confirmation. Each run needs
   its own arming, and a five-minute break follows it.

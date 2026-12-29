@@ -84,8 +84,8 @@ def test_hung_operator_loop_is_stopped_by_the_supervisor(tmp_path):
 HIGH=ActuatorCalibration(96,128,160,128,144,1.,1.,0,4)
 
 
-@pytest.mark.parametrize('bad',[{'throttle':148},{'throttle':150,'above_144':True},{'throttle':164,'above_144':True},
-                                {'throttle':144,'above_144':True},{'throttle':148,'above_144':True,'seconds':1.1}])
+@pytest.mark.parametrize('bad',[{'throttle':152},{'throttle':150,'above_144':True},{'throttle':164,'above_144':True},
+                                {'throttle':144,'above_144':True},{'throttle':152,'above_144':True,'seconds':1.1}])
 def test_steps_above_144_are_explicit_single_and_short(bad):
     with pytest.raises(ValueError): FloorPlan(**bad)
 
@@ -97,20 +97,21 @@ def test_each_high_step_needs_its_own_stop_check_and_the_previous_step(tmp_path)
         result=run_floor(FloorPlan(128,byte,.4,True),report,calibration=HIGH,journal=tmp_path/'j.jsonl',raised_stop_check=True)
         assert result['outcome']=='automatic-stop' and result['motor_command_s']<.35
         return floor_run.confirm_raised_stop(report,saw)
-    with pytest.raises(PermissionError,match='STOP check'): drive(148)
-    assert not check(148,False)
-    with pytest.raises(PermissionError,match='STOP check'): drive(148)
-    assert check(148,True)
-    assert drive(148)['outcome']=='completed'
-    assert check(156,True)
-    with pytest.raises(PermissionError,match='previous step 152'): drive(156)
+    with pytest.raises(PermissionError,match='STOP check'): drive(152)
+    assert not check(152,False)
+    with pytest.raises(PermissionError,match='STOP check'): drive(152)
+    assert check(152,True)
+    assert check(160,True)
+    with pytest.raises(PermissionError,match='previous step 152'): drive(160)
+    assert drive(152)['outcome']=='completed'
+    assert drive(160)['outcome']=='completed'
     assert entries(tmp_path/'j.jsonl')[-1]['throttle']==0
 
 
 def test_old_stop_checks_do_not_count(tmp_path):
     (tmp_path/'raised.json').write_text(json.dumps({'raised_stop_check':True,'operator_saw_stop':True,
-        'plan':{'throttle':148},'finished_unix_s':time.time()-floor_run.CHECK_VALID_S-1}))
-    assert floor_run.missing_step_evidence(FloorPlan(128,148,1.,True),tmp_path)
+        'plan':{'throttle':152},'finished_unix_s':time.time()-floor_run.CHECK_VALID_S-1}))
+    assert floor_run.missing_step_evidence(FloorPlan(128,152,1.,True),tmp_path)
 
 
 def test_steps_above_160_only_turn_raised_wheels(tmp_path):
@@ -122,14 +123,14 @@ def test_steps_above_160_only_turn_raised_wheels(tmp_path):
 
 def test_supervisor_refuses_a_high_step_for_ordinary_driving(tmp_path):
     from racecar.hardware.process import ActuatorProcess
-    for options in ({'floor_step':148},{'floor_step':148,'race_duration_s':60},{'floor_step':170,'race_duration_s':1.},
+    for options in ({'floor_step':152},{'floor_step':152,'race_duration_s':60},{'floor_step':170,'race_duration_s':1.},
                     {'floor_step':146,'race_duration_s':1.}):
         with pytest.raises(ValueError): ActuatorProcess(journal=tmp_path/'j',**options)
 
 
 def test_high_step_byte_is_exact():
     from dataclasses import replace
-    for byte in (148,152,156,160,168,176,184,192):
+    for byte in (152,160,168,176,184,192):
         calibration=replace(HIGH,throttle_forward=byte)
         s,t=normalized(FloorPlan(118,byte,1.,True),calibration);packet=calibration.encode(DriveCommand(s,t,0,1))
         assert (packet[9],packet[10])==(118,byte)
