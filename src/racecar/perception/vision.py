@@ -2,13 +2,14 @@
 
 This baseline is under validation. Confidence is a heuristic score, not probability.
 """
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 import time
 
 import cv2
 import numpy as np
 from .ground import GroundGeometry
 from .metric import MetricCorridor
+from .motion import AXLE_BEHIND_CAMERA_CM,CAMERA_HEIGHT_CM,FloorMotion,RoadMemory
 
 
 @dataclass
@@ -48,6 +49,7 @@ class RoadPerception:
         self.pending_time=None
         self.pending_count=0
         self.ground=GroundGeometry()
+        self.motion=FloorMotion();self.memory=RoadMemory()
         self.metric=MetricCorridor(image_to_ground) if image_to_ground is not None else None
 
     def reset(self):
@@ -56,6 +58,7 @@ class RoadPerception:
         self.pending_center=self.pending_time=None
         self.pending_count=0
         self.ground.reset()
+        self.motion.reset();self.memory.reset()
         if self.metric: self.metric.reset()
 
     @staticmethod
@@ -110,6 +113,14 @@ class RoadPerception:
         p=np.asarray(center);fit=np.polyfit(p[:,1],p[:,0],1)
         return bool(p[:,1].max()>=.78 and np.ptp(p[:,1])>=.25 and
                     np.max(np.abs(np.polyval(fit,p[:,1])-p[:,0]))<.015)
+
+    def _dash_sized(self,labels,stat,label,h,w):
+        """A dash across the view looks long and flat; on the floor it is short."""
+        x,y,bw,bh,_=stat
+        part=labels[y:y+bh,x:x+bw]==label
+        ends=[(x+c,y+np.flatnonzero(part[:,c]).mean()) for c in (0,bw-1)]
+        floor=self.ground.floor(np.array(ends)/(w,h),h/w)
+        return bool(np.linalg.norm(floor[1]-floor[0])<=1.3*self.ground.half_width)
 
     def _dash_shapes(self,dashes,floor,labels,stats):
         """Describe a long dash by its two ends as well as its middle.
@@ -191,7 +202,7 @@ class RoadPerception:
         return center,left,right
 
     def _hypothesis(self, contrast, sign, y0, previous, edges=None):
-        failures=[]
+        failures=[];self.candidates=[]
         h, w = contrast.shape
         horizon=self.ground.horizon
         strength = contrast * sign
@@ -203,7 +214,7 @@ class RoadPerception:
         mask[int(.98*h):] = 0
         count, labels, stats, centers = cv2.connectedComponentsWithStats(mask, 8)
         candidates, boundary_labels, component_contrast, component_axes = [], [], {}, {}
-        component_sizes={}
+        component_sizes={};cut_short={}
         ink=self._ink_contrast(strength,labels,stats,centers)
         for label in range(1, count):
             x, y, bw, bh, area = stats[label]
@@ -215,14 +226,16 @@ class RoadPerception:
             if (bh > .20*h or (area > .012*w*h and bh > .10*h)) and not near_dash:
                 boundary_labels.append(label)
                 continue
-            if area < 4 or area > .012*w*h or bw > .22*w or bh < 2:
+            if area < 4 or bh < 2: continue
+            flat=area > .012*w*h or bw > .22*w or bw > 9*bh
+            if flat and not (self.ground.ready and self._dash_sized(labels,stats[label],label,h,w)):
                 continue
             # A component cut by the top of the road ROI is not an isolated
             # dash. Real low-mounted footage otherwise links the visible center
             # dashes to a clipped background/leg edge above the road horizon.
             if y<=y0:
                 continue
-            if cy < y0+3 or bw > 9*bh:
+            if cy < y0+3:
                 continue
             patch = strength[y:y+bh, x:x+bw]
             component = labels[y:y+bh, x:x+bw] == label
@@ -243,6 +256,7 @@ class RoadPerception:
             # The bottom ROI cuts a real near dash short: its truncated PCA
             # can become horizontal although the full marking runs forward.
             clipped_near=y+bh>=int(.98*h)
+            cut_short[label]=clipped_near
             if cy>.78*h and not clipped_near:
                 moments=cv2.moments(np.uint8(component),binaryImage=True)
                 a,b,c=moments['mu20'],moments['mu02'],moments['mu11']
@@ -258,10 +272,12 @@ class RoadPerception:
         candidates = sorted(sorted(candidates, key=lambda p:p[2], reverse=True)[:100], key=lambda p:-p[1])
         if not candidates:
             return 0., [], [], [], mask, labels, [], ['no-marking-candidates']
+        self.candidates=[(p[0]/w,p[1]/h) for p in candidates]
         values=np.asarray(candidates)
         xs,ys=values[:,0],values[:,1]
         axes=np.array([component_axes[p[3]] for p in candidates])
         areas,widths=np.array([component_sizes[p[3]] for p in candidates]).T
+        cut=np.array([cut_short[p[3]] for p in candidates])
         anchors=np.full(len(candidates),.5*w)
         if previous and previous.center:
             old=sorted(previous.center,key=lambda p:p[1])
@@ -293,8 +309,9 @@ class RoadPerception:
                 # Judge spacing and turning where they are regular: on the floor.
                 step=floor[i]-floor[:i];length=np.maximum(1e-6,np.linalg.norm(step,axis=1))
                 turn=(step*headings[:i]).sum(axis=1)/length
+                # Only the visible rest of a dash cut by the picture edge is small.
                 allowed=((dy>=2)&(length<=2.2*self.ground.half_width)&
-                         (areas[i]<=np.maximum(40.,2.5*areas[:i]))&
+                         (cut[:i]|(areas[i]<=np.maximum(40.,2.5*areas[:i])))&
                          ((lengths[:i]<2)|((length<=2.2*floor_gaps[:i])&(turn>.60))))
             safe_dy=np.maximum(dy,5)
             transition=scores[:i]+q+dy/h*5-np.abs(dx)/w*2
@@ -384,7 +401,7 @@ class RoadPerception:
             left,right,lane_failure=self.ground.check(road,left,right,h/w)
             if lane_failure in {'missing-boundaries','visible-boundary-missing'}:
                 used={p[3] for p in dashes}
-                sides=[side if len(side)>=3 else
+                sides=[side if len(side)>=4 else
                        self._floor_edge(road,labels,stats,centers,strength,ink,used,sign_) or side
                        for side,sign_ in ((left,-1),(right,1))]
                 if sides!=[left,right]: left,right,lane_failure=self.ground.check(road,*sides,h/w)
@@ -453,6 +470,12 @@ class RoadPerception:
                 failures.append('marking-orientation')
         return score, points, left, right, mask, labels, [p[3] for p in points], failures
 
+    def _on_floor(self,points,h):
+        """Centimeters from the rear axle, near to far."""
+        floor=self.ground.floor(points,h/self.width)*CAMERA_HEIGHT_CM
+        floor[:,1]+=AXLE_BEHIND_CAMERA_CM
+        return floor[np.argsort(floor[:,1])] if len(points)<2 or points[0][1]>=points[-1][1] else floor[::-1]
+
     def process(self, image, frame_id=0, timestamp_s=None):
         started = time.perf_counter()
         now = time.monotonic() if timestamp_s is None else timestamp_s
@@ -468,6 +491,7 @@ class RoadPerception:
         # original image coordinates and the entire permitted lookahead ROI.
         top=max(0,y0-40) if self.crop_processing else 0
         gray = cv2.cvtColor(frame[top:],cv2.COLOR_BGR2GRAY)
+        moved=self.motion.update(gray,top,now);self.memory.advance(moved)
         smooth = cv2.GaussianBlur(gray,(3,3),0).astype(np.float32)
         near_weight=np.clip((np.arange(top,h,dtype=np.float32)/h-.55)/.35,0,1)[:,None]
         small=cv2.GaussianBlur(smooth,(0,0),5)
@@ -513,7 +537,7 @@ class RoadPerception:
         semantic = np.full_like(frame,(30,30,30))
         center = [(p[0]/self.width,p[1]/h) for p in points]
         valid = score>=.58 and blur>=12
-        state, reason = "measured", ""
+        state, reason, road = "measured", "", None
         inferred_left=[];inferred_right=[];metric_result=None
         acquiring=False
         if valid and prior is None:
@@ -525,12 +549,15 @@ class RoadPerception:
             self.pending_path=ordered
             self.pending_count=self.pending_count+1 if consistent else 1
             self.pending_center,self.pending_time=signature,now
-            acquiring=self.pending_count<self.acquisition_frames
+            # A road that continues the remembered one is already confirmed.
+            known=self.ground.ready and self.memory.offset(self._on_floor(center,h)) is not None
+            acquiring=self.pending_count<self.acquisition_frames and not known
             if acquiring: valid=False
         elif not valid:
             self.pending_center=self.pending_time=None
             self.pending_count=0
         if not valid:
+            seen_edges=(left,right)
             state, reason, center, left, right = "unknown", '|'.join(failures) or "insufficient-geometric-evidence", [], [], []
             score = min(score,.4)
             if acquiring:
@@ -543,7 +570,21 @@ class RoadPerception:
                 # Row midpoints are wrong when a bend shifts one edge sideways.
                 il_ok,ir_ok,failure=self.ground.check(inferred,il,ir,h/self.width)
                 if failure or min(len(il_ok),len(ir_ok))<3: inferred=[]
-            if inferred:
+            dashes=[(p[0]/self.width,p[1]/h) for p in points]
+            offset=(self.memory.offset(self._on_floor(dashes,h),[self._on_floor(e,h) for e in seen_edges if e])
+                    if self.ground.ready and blur>=12 and dashes else None)
+            if offset is None and self.ground.ready and blur>=12 and self.memory.path is not None:
+                # The longest chain may be another part of the track: look for the
+                # dashes of the remembered road itself.
+                near=self.memory.nearby(self._on_floor(self.candidates,h)) if self.candidates else []
+                if len(near):
+                    dashes=[self.candidates[i] for i in near]
+                    offset=self.memory.offset(self._on_floor(dashes,h),[self._on_floor(e,h) for e in seen_edges if e])
+            if offset is not None and not inferred:
+                # Short of a full lane check, but fresh ink lies on the known road.
+                state,center,score='inferred',dashes,.62;reason='dashes-on-remembered-road'
+                road=self.memory.path+(offset,0.)
+            elif inferred:
                 state,center,left,right="inferred",inferred,il,ir
                 score=.60+.16*min(1,(len(inferred)-4)/3)
                 reason="fresh-boundaries-center-inferred"
@@ -577,11 +618,15 @@ class RoadPerception:
         result = RoadObservation(frame_id,state,score,chosen,center,left,right,
                                  (time.perf_counter()-started)*1000,reason,semantic,
                                  {'failed_checks':failures,'contrast_scores':{k:v[0] for k,v in hypotheses.items()},
-                                  'observed_road_width_m':self.metric.width if self.metric else None},
+                                  'observed_road_width_m':self.metric.width if self.metric else None,
+                                  'motion':asdict(moved) if moved else None,
+                                  'remembered_road':road.tolist() if road is not None else None,
+                                  'horizon':self.ground.horizon},
                                  inferred_left,inferred_right)
         if valid:
             self.previous, self.previous_time = result, now
             self.ground.observe(center,left,right,h/self.width)
+            if self.ground.ready: self.memory.remember(self._on_floor(center,h),self.ground.half_width*CAMERA_HEIGHT_CM)
             if self.metric: self.metric.observe(center,left,right,now)
         elif state=='inferred' and self.metric:
             self.metric.support(center,now)

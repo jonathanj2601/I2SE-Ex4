@@ -1,0 +1,81 @@
+"""Floor motion and the remembered road, on synthetic floors. No hardware."""
+import cv2
+import numpy as np
+import pytest
+
+from racecar.perception.ground import DEFAULT_HORIZON,FOCAL
+from racecar.perception.motion import (AXLE_BEHIND_CAMERA_CM,CAMERA_HEIGHT_CM,FloorMotion,Motion,
+                                       RoadMemory,moved)
+
+W,H,PX=640,360,8
+
+
+@pytest.fixture(scope='module')
+def floor():
+    noise=np.random.default_rng(4).normal(0,1,(80*PX,80*PX)).astype(np.float32)
+    noise=cv2.GaussianBlur(noise,(0,0),5)
+    return np.clip(170+noise/noise.std()*22,0,255).astype(np.float32)
+
+
+def view(floor,x,z,yaw):
+    """Camera picture for a rear axle at (x,z) cm on the floor, heading `yaw` right of +z."""
+    v,u=np.mgrid[0:H,0:W].astype(np.float32);focal=FOCAL*W
+    ahead=focal*CAMERA_HEIGHT_CM/np.maximum(v-DEFAULT_HORIZON*H,1);side=(u-W/2)*ahead/focal
+    ahead=ahead+AXLE_BEHIND_CAMERA_CM
+    c,s=np.cos(yaw),np.sin(yaw)
+    across,along=((x+side*c+ahead*s)*PX).astype(np.float32),((z-side*s+ahead*c)*PX).astype(np.float32)
+    return cv2.remap(floor,across,along,cv2.INTER_LINEAR,borderValue=170).round().astype(np.uint8)
+
+
+@pytest.mark.parametrize('forward,yaw',[(.3,.0),(.9,.05),(.6,-.04),(0.,0.)])
+def test_motion_measures_travel_and_turning(floor,forward,yaw):
+    motion=FloorMotion();x=z=heading=0.;x,z=40.,15.;seen=[]
+    for i in range(8):
+        seen.append(motion.update(view(floor,x,z,heading),0,i*.04))
+        heading+=yaw/2;x+=forward*np.sin(heading);z+=forward*np.cos(heading);heading+=yaw/2
+    assert seen[0] is None and all(m.reliable for m in seen[1:])
+    assert np.mean([m.forward_cm for m in seen[1:]])==pytest.approx(forward,abs=.05)
+    assert np.mean([m.yaw_rad for m in seen[1:]])==pytest.approx(yaw,abs=.006)
+
+
+def test_a_floor_without_texture_is_not_reported_as_measured():
+    motion=FloorMotion();blank=np.full((H,W),170,np.uint8)
+    motion.update(blank,0,0.)
+    assert not motion.update(blank,0,.04).reliable
+
+
+def test_a_long_pause_between_frames_gives_no_motion(floor):
+    motion=FloorMotion();picture=view(floor,40,15,0)
+    motion.update(picture,0,0.)
+    assert motion.update(picture,0,1.) is None
+
+
+def test_moved_points_follow_an_arc():
+    # A quarter circle to the right of radius 10 ends at (10,10), heading +x.
+    p=moved(np.array([[10.,10.],[14.,10.],[10.,8.]]),10*np.pi/2,np.pi/2)
+    assert np.allclose(p,[[0,0],[0,4],[2,0]],atol=1e-6)
+
+
+def remembered(half=6.2):
+    memory=RoadMemory();memory.remember([[0.,z] for z in range(12,30,3)],half);return memory
+
+
+def test_dashes_confirm_only_the_remembered_road():
+    memory=remembered();edge=[[-6.2,z] for z in (14.,17.,20.)]
+    assert memory.offset([[.5,14.],[.6,20.]])==pytest.approx(.55,abs=.01)
+    assert memory.offset([[4.,14.],[4.,20.]]) is None          # Elsewhere.
+    assert memory.offset([[.5,14.]]) is None                   # One dash alone.
+    assert memory.offset([[.5,14.]],[edge]) is not None        # One dash and the lane edge.
+    assert memory.offset([]) is None
+
+
+def test_remembered_road_ends_by_distance_or_unmeasured_motion():
+    memory=remembered()
+    memory.advance(Motion(RoadMemory.LIMIT_CM-1,0.,.04,True));assert memory.path is not None
+    memory.advance(Motion(2.,0.,.04,True));assert memory.path is None
+    memory=remembered();memory.advance(Motion(.5,0.,.04,False));assert memory.path is None
+
+
+def test_remembered_road_is_refused_once_the_car_is_near_the_lane_edge():
+    memory=RoadMemory();memory.remember([[5.5,z] for z in range(12,30,3)],6.2)
+    assert memory.offset([[5.5,14.],[5.5,20.]]) is None

@@ -19,6 +19,9 @@ import numpy as np
 # known lane width and dash pitch give about 253 px at 640 px width. Lane-relative
 # decisions compare floor distances with each other, so they tolerate its error.
 FOCAL=.395
+# Horizon row / image height of the rigidly mounted camera in every recording
+# (.596-.606); used only until the road in view has confirmed its own value.
+DEFAULT_HORIZON=.598
 
 
 def _distances(points,line):
@@ -114,6 +117,11 @@ class GroundGeometry:
         normal=np.column_stack((tangent[:,1],-tangent[:,0]))/np.maximum(1e-9,np.linalg.norm(tangent,axis=1))[:,None]
         # A corner may be wider than usual; the edge in view shows by how much.
         local=max(half,float(np.median(distance[observed])))
+        # Inside a bend the lane widens: there the edge may be as far away as any
+        # accepted edge, so it is missing only if it would be visible even then.
+        first,last=middle[1]-middle[0],middle[-1]-middle[-2]
+        turn=np.arctan2(last[0]*first[1]-last[1]*first[0],first@last)  # Positive: right.
+        if abs(turn)>.35 and (turn>0)==(missing==1): local=max(local,2.2*half)
         expected=self.image(middle+(1 if missing==1 else -1)*local*normal,aspect)
         visible=(expected[:,0]>.03)&(expected[:,0]<.97)&(expected[:,1]<.96)
         return left,right,'' if visible.mean()<=.5 else 'visible-boundary-missing'
