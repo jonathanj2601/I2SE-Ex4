@@ -6,6 +6,8 @@ let cameraAvailable = false;
 let motionEnabled = false;
 let recording = false;
 let historyKey = '';
+// The guided session opens the page with ?race: its fixed settings, never the arming text.
+const guidedRace = new URLSearchParams(location.search).has('race');
 
 async function jsonRequest(path, options = {}) {
   const response = await fetch(path, options);
@@ -53,7 +55,7 @@ async function stopRun() {
 }
 
 $('mode').onchange = () => {
-  if ($('mode').value === 'physical-race') $('throttle').value = '.15';
+  if ($('mode').value === 'physical-race') $('throttle').value = guidedRace ? '1' : '.15';
   modeChanged();
 };
 $('throttle').oninput = () => {
@@ -171,5 +173,13 @@ jsonRequest('/api/sources').then(sources => {
     $('source').append(option);
   }
 }).catch(error => { $('error').textContent = error.message; });
+if (guidedRace) {
+  $('mode').value = 'physical-race';
+  $('throttle').max = '1';
+  $('throttle').value = '1';
+  $('duration').value = '60';
+  $('record').checked = true;
+  modeChanged();
+}
 poll();
 refreshHistory();
