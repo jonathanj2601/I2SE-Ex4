@@ -1,21 +1,57 @@
 # Race results and conclusions
 
-## Observed physical evidence
+## Physical result: 4 laps in 51.6 seconds
 
-The owner's camera report verified H.264, 1280x720, 1491 frames, approximately
-24.997 source-PTS FPS and zero interruptions. Its old configured 60-second timeout
-ended that diagnostic. The owner later verified neutral, steering, throttle, STOP and
-link-loss stopping up to byte 144. Driving tests on Track 2 on 28 December ended in
-track loss after part of a lap. Three attempts on Track 1 on 29 December drove about
-98, 130 and 113 cm and lost the track in a right-hand end turn. No physical lap or external race video is claimed.
+Recording `20261229_200012_60d361fc`, Track 1 (hand-drawn, 160 x 60 cm), clockwise,
+29 December 2026. One autonomous 60-second run, throttle limit byte 152, target speed
+26 cm/s on straights and 18 cm/s in turns. The run ended at its time limit, not by a fault.
+
+| Measurement | Source | Value |
+|---|---|---|
+| Lap times, line to line | external phone video | 13.0, 12.4, 13.0, 12.9 s |
+| Four laps from a standing start | external phone video | 51.6 s |
+| Lap times | car's own camera, independent | 12.8, 13.0, 12.8, 12.7 s |
+| Average speed over the four laps | external phone video | about 24 cm/s |
+| Typical speed on the long straight | external phone video | about 36 cm/s |
+| Closest distance of the car body to a solid line, four laps | external phone video | about 1 cm |
+| ... in the unfinished fifth lap | external phone video | about 0.8 cm |
+| Running frames with the lane measured / inferred / predicted | telemetry | 1496 / 1 / 4 of 1501 |
+| Processing per frame | telemetry | median 23 ms, 95% below 28 ms |
+| Frame received to decision made | telemetry | median 27 ms, 95% below 45 ms |
+| Original, overlay and CSV | `verify-recording` | valid, 1580 frames each |
+
+The distance to the lines was measured in every second frame of the phone video: the
+picture was aligned to the empty track and the outline of the car compared with both
+lines. The car did not touch or cross one in any of them. Expect an error of a few
+millimeters, because the phone was held by hand and the car has height.
+
+The car's own estimates are less exact. Its speed was about 20% too low (19 cm/s on
+average), and its lane margin showed -1.2 cm at one moment at which the phone video shows
+the car inside the lane. The external video decides.
+
+## Earlier physical runs, 29 December 2026
+
+Distances are the car's own estimate.
+
+| Run | Track | Throttle limit | Result |
+|---|---|---|---|
+| 033342, 033618, 033744 | 1 | 144 | lost the track in an end turn after 107, 140 and 123 cm |
+| 173648, 174357 | 1 | 144 | lost the track after 95 and 87 cm |
+| 180320 | 1 | 144 | **full 60 s without a loss, 2 laps of about 25 s** |
+| 182946 | 1 | 152 | lost the track at the first right turn |
+| 183317 | 2 | 152 | lost the track at the start |
+| 185433 | 1 | 152 | growing steering swing, then a false stop in a turn |
+| 200012 | 1 | 152 | **4 laps in 51.6 s** |
+
+Test drives on 28 December, partly on Track 2, completed no lap. The causes and fixes are in
+[DIAGNOSIS.md](DIAGNOSIS.md) and, in short, in [DEFENSE_HE.md](DEFENSE_HE.md).
 
 ## Simulated laps on the real Track 1 photo
 
-With the steering and slowdown measured on 29 December, a clockwise lap at throttle 144
-takes about 45 s, but only with a right steering limit of 184 or more. Four laps in 60 s
-appear only from throttle 176 up, and at 192 if turns slow the car more. Track 2
-stops at about 0.4 lap. Conditions and failures: DIAGNOSIS.md. These are not physical
-results.
+With the final code, four simulated laps finished in 6 of 6 runs, at an assumed delay of
+0.28 s and of 0.33 s, in 68-70 s with at least 1.1 cm to the lines. The real car was
+faster than this simulation, so its lap times are a rough guide only. With the same code
+Track 2 stops at 0.48 lap and Track 1 counter-clockwise at 0.18-0.20. Older simulated cases: DIAGNOSIS.md.
 
 ## Synthetic comparison
 
@@ -48,12 +84,12 @@ Sensitivity tests with a different synthetic steering/wheelbase also remain
 simulated evidence; changing unmeasured dynamics must never be presented as real
 calibration or as proof the original failed scenarios passed.
 
-## Conclusion and next gate
+## Conclusion
 
-The implemented architecture supports offline camera-only analysis, autonomous
-control, isolated actuation, recording and a mobile UI. The fastest demonstrated
-synthetic laps are encouraging, while tight/decorated turns and actual physical
-performance remain acceptance blockers. At the finals, verify basic hardware and
-stopping first, then run short contained trials and progressively increase the
-verified speed envelope. Record all failures, interventions and actual lap times
-from the external video. Do not replace missing physical results with these numbers.
+The goal of the assignment, one lap in under a minute inside the lane, was reached with
+four laps in 51.6 s. What made it possible was mostly measuring the real car: its delay,
+its steering response and the full steering range. Classical image processing was enough
+for this track, and it explains every stop.
+
+What is not solved: Track 2, counter-clockwise driving, starting inside a curve and
+proof of repeatability, since the four-lap result comes from a single run.

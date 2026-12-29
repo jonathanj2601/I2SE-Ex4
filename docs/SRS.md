@@ -1,7 +1,8 @@
 # Software Requirements Specification
 
-Status: initial implementation baseline, 27 December 2026. A requirement below is
-not a claim of completion; current evidence is tracked in TRACEABILITY.md.
+Status: requirements of 27 December 2026. A requirement below is not a claim of
+completion; the evidence is in REQUIREMENTS_AUDIT.md and TRACEABILITY.md. FR04 is not met:
+only Track 1, clockwise, was driven successfully.
 
 | ID | Requirement | Acceptance evidence |
 |---|---|---|

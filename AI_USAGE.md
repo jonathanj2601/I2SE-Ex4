@@ -22,3 +22,11 @@ passed plus six subtests; an additional armed frame-gap regression passed separa
 All assistant tests were local/fake; real integrated retesting remains owner-operated.
 The owner clarified that reliable assignment completion, rather than competitive
 speed, is now the objective. No new simulation optimization or physical motor work.
+
+On 29 December, Claude Code (Anthropic) worked on the branch `claude-debug`:
+analysis of the recorded runs, lane detection on the floor plane, the floor controller,
+speed control, the photo-based simulation, the guided session commands, tests and
+documents. The owner operated the car in every physical run, reported what happened,
+approved each wider steering or throttle range and chose the targets. The assistant never
+connected to the car. Claude Code also measured the lap times and lane distances of the
+final run from the owner's phone video.

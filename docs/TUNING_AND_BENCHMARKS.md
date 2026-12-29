@@ -27,6 +27,12 @@ tests until physically measured. Stress textures add original arrows/checks,
 illumination and crease shadows without copying private reference pixels; they do
 not model actual three-dimensional folds or prove real robustness.
 
+The final controller was tuned on the real car's recordings: delay and steering response
+were fitted from three runs, each change was replayed on earlier recordings and driven in
+the photo-based simulation (`scripts/simulate_photo_track.py`, needs private track photos),
+and only then tried on the car. The benchmark is laps in 60 seconds, lap time and the
+smallest distance to a line; results are in RACE_RESULTS.md.
+
 Physical tuning is progressive and supervised. Measure actual neutral, sign,
 proportional range, deadband, gyro-influenced response, delay and stopping. Static
 image-space control remains useful before metric calibration; it cannot claim

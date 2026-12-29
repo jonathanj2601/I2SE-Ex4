@@ -26,8 +26,10 @@ flowchart LR
   Sim -. evaluation only .-> Results[Laps + whole-footprint containment]
 ```
 
-Simulator/replay orchestration and CameraRun use the same RoadPerception and
-PredictiveController classes. A static camera homography is calibration, not a map.
+Camera runs, video analysis and the photo-based simulation use the same RoadPerception
+and FloorController classes (`perception/vision.py`, `control/floor.py`); this pair drove
+the car. The older PredictiveController serves the procedural simulator and the optional,
+never physically used metric mode. A static camera homography is calibration, not a map.
 No route coordinates, simulator position/speed or lap truth enter driving decisions.
 
 ## Data and timing

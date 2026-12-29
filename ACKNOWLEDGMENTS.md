@@ -8,6 +8,6 @@ and are not redistributed through this repository.
 The course assignment, supplied videos/photos and starter repository informed private
 requirements/protocol investigation. Their raw documents, images, recordings and
 starter source are not redistributed. Packet layout is independently encoded as a
-functional interoperability interface and remains physically unverified until tested.
+functional interoperability interface and was confirmed on the owner's car.
 AI assistance and the student's responsibility for understanding/reviewing the code
 are disclosed in AI_USAGE.md. No physical results or development history are invented.

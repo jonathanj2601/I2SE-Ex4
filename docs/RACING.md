@@ -1,5 +1,8 @@
 # Racing control and reproducible performance evaluation
 
+> This page describes the predictive controller of the procedural simulator. The car was
+> driven by `src/racecar/control/floor.py`; see ARCHITECTURE.md and CONTROL_SAFETY.md.
+
 The objective is the shortest reliably contained lap, then the largest number of
 valid laps in 60 seconds. A stopped vehicle is not a successful autonomous race.
 Containment, stopping authority and fresh observations take priority over speed.

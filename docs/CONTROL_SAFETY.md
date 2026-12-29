@@ -28,8 +28,8 @@ tests write a journal instead of sending network commands.
 
 Predictive metric speed planning adds separate stopping-distance and upcoming-curve
 tests. Its model assumptions and baseline comparison are described in RACING.md.
-Packet offsets and neutral values remain starter-derived claims. No physical
-steering, throttle, neutral or firmware watchdog has been verified.
+The owner has since verified neutral, steering, throttle, STOP and link-loss stopping on
+the car up to byte 144, and STOP with raised wheels at 152.
 
 Four additional tests exercise authorization before socket creation, proportional
 byte mapping, unverified-profile rejection, independent stale-command/frame stopping,
