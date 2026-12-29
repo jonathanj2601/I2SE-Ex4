@@ -119,7 +119,9 @@ def run(case):
             steering+=(turn-steering)*min(1,DT/4/STEERING_LAG_S)
             wobble+=-wobble*DT/4/.5+rng.normal(0,1)*case['wobble']*np.sqrt(2*DT/4/.5)
             curvature=case['per_byte']*(steering-STRAIGHT_BYTE)+wobble
-            goal=case['speed']*throttle*float(np.interp(abs(curvature),BEND,[1-(1-f)*case['slowdown'] for f in BEND_SPEED]))
+            kept=float(np.interp(abs(curvature),BEND,[1-(1-f)*case['slowdown'] for f in BEND_SPEED]))
+            # Both agree at byte 144, the only one recorded: a share, or a fixed loss of speed.
+            goal=case['speed']*(max(0.,throttle-1+kept) if case.get('fixed_loss') else throttle*kept)
             v+=(goal-v)*DT/4/SPEED_LAG_S;step=max(0.,v*float(np.clip(rng.normal(1,.25),.4,1.6))*DT/4)
             heading+=curvature*step;position=position+step*np.array([np.cos(heading),np.sin(heading)]);distance+=step
         d=np.array([np.cos(heading),np.sin(heading)]);body=position+(REAR_CM+NOSE_CM)/2*d
@@ -166,6 +168,7 @@ if __name__=='__main__':
     parser.add_argument('--per-byte',type=float,default=CURVATURE_PER_BYTE,help='curvature (1/cm) per steering byte')
     parser.add_argument('--wobble',type=float,default=.0025,help='slow random curvature (1/cm), as recorded')
     parser.add_argument('--slowdown',type=float,default=1.,help='share of the recorded slowdown in turns')
+    parser.add_argument('--fixed-loss',action='store_true',help='turns cost a fixed speed above byte 144, not a share')
     parser.add_argument('--axle',type=float,default=CAMERA_AHEAD_CM,help='camera ahead of the rear axle, cm')
     parser.add_argument('--drop',type=float,default=.05,help='share of lost frames')
     parser.add_argument('--label',default='run')
@@ -175,7 +178,7 @@ if __name__=='__main__':
     args=parser.parse_args()
     if not (args.photos/'tracks.json').is_file(): parser.error(f'Missing {args.photos/"tracks.json"} (private track photos)')
     if args.trace: args.trace.mkdir(parents=True,exist_ok=True)
-    common={k:getattr(args,k) for k in ('laps','ccw','start','throttle','delay','per_byte','wobble','slowdown','axle','drop','label')}
+    common={k:getattr(args,k) for k in ('laps','ccw','start','throttle','delay','per_byte','wobble','slowdown','fixed_loss','axle','drop','label')}
     common|={'photos':str(args.photos),'trace':str(args.trace) if args.trace else None,
              'source':str(args.source) if args.source else None,'steering':[int(v) for v in args.steering.split(',')]}
     cases=[dict(common,track=t,speed=v,seed=s) for t,v,s in itertools.product(args.track,args.speed,args.seed)]

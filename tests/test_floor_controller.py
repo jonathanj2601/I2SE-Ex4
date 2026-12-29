@@ -5,7 +5,7 @@ import math
 import numpy as np
 import pytest
 
-from racecar.control.floor import FloorConfig,FloorController
+from racecar.control.floor import FloorConfig,FloorController,steering_range
 from racecar.perception.ground import DEFAULT_HORIZON,FOCAL
 from racecar.perception.motion import AXLE_BEHIND_CAMERA_CM,CAMERA_HEIGHT_CM
 from racecar.perception.vision import RoadObservation
@@ -53,7 +53,7 @@ def test_offset_and_diagonal_straights_are_not_curves():
     beside=follow(centered(),[seen([(1.5,z) for _,z in STRAIGHT])])[-1]
     curve=follow(centered(),[seen([(z*z/28,z) for _,z in STRAIGHT])])[-1]
     assert 0<beside.command.steering<.45 and curve.command.steering>.9
-    assert plans[-1].command.throttle==1.
+    assert plans[-1].command.throttle>.8
 
 
 def test_curves_steer_to_the_correct_side():
@@ -86,7 +86,7 @@ def test_a_curve_within_reach_is_not_cut():
 
 
 def test_each_side_uses_its_own_verified_range():
-    from racecar.control.floor import SteeringModel,steering_range
+    from racecar.control.floor import SteeringModel
     from racecar.hardware.transport import ActuatorCalibration
     wire=ActuatorCalibration(steering_left=88,steering_center=118,steering_right=192,throttle_forward=144,
                              steering_limit=1.,throttle_limit=1.)
@@ -110,6 +110,65 @@ def test_throttle_rises_when_a_turn_slows_the_car_but_never_above_the_limit():
     assert max(p.command.throttle for p in slow)<=.8+1e-9
 
 
+FAST=dict(throttle_span=60.,curve_cms=26.,cruise_cms=39.)  # Profile limit 192.
+
+
+def drive(controller,road,seconds,plant,speed=0.,reliable=True,start=1_000_000_000):
+    """A car whose speed follows the delayed throttle; returns (speed, throttle byte)."""
+    history=[];sent=[0.]*9
+    for i in range(round(seconds/.04)):
+        speed+=(plant(sent[-9])-speed)*.04/.6
+        o=seen(road,speed);o.evidence['motion']['reliable']=reliable(i*.04) if callable(reliable) else reliable
+        p=controller.plan(o,start+i*FRAME_NS)
+        sent.append(4+60*p.command.throttle if p.command.throttle else 0.);history.append((speed,128+sent[-1],p))
+    return history
+
+
+@pytest.mark.parametrize('per_byte',[.9,1.35,1.9])
+def test_the_target_speed_is_reached_without_a_large_overshoot(per_byte):
+    controller=centered(**FAST);history=drive(controller,STRAIGHT,8.,lambda b:max(0,b-6)*per_byte)
+    speeds=[v for v,_,_ in history];goal=controller.hold.target(0.)
+    assert np.mean(speeds[-40:])==pytest.approx(goal,rel=.1) and max(speeds)<(1.2 if per_byte<1.5 else 1.45)*goal
+
+
+def test_the_correction_learned_in_a_turn_is_not_kept_on_the_straight():
+    controller=centered(**FAST);road=[(z*z/45,z) for _,z in STRAIGHT]
+    turn=drive(controller,road,6.,lambda b:max(0,b-6)*.4)
+    straight=drive(controller,STRAIGHT,4.,lambda b:max(0,b-6)*1.35,speed=turn[-1][0],start=7_000_000_000)
+    assert turn[-1][0]>12 and turn[-1][1]>160  # More throttle than any straight needs.
+    assert max(v for v,_,_ in straight)<1.35*39
+
+
+def test_an_unmeasured_speed_never_raises_the_throttle():
+    controller=centered(**FAST)
+    history=drive(controller,STRAIGHT,4.,lambda b:10.,reliable=lambda t:t<1.)
+    before=history[24][1];blind=[b for _,b,_ in history[25:]]
+    assert before>144 and max(blind)<=before+.1 and max(blind[10:])<=144.01
+
+
+def test_a_car_that_is_too_fast_coasts():
+    controller=centered(**FAST);assert drive(controller,STRAIGHT,1.,lambda b:60.,speed=60.)[-1][1]==128
+
+
+def test_a_stalled_car_gets_the_limit_and_then_neutral_for_good():
+    controller=centered();plans=[p for _,_,p in drive(controller,STRAIGHT,5.,lambda b:0.)]
+    stopped=next(i for i,p in enumerate(plans) if p.reason=='stalled')
+    assert 2.5<=stopped*.04<4.5 and all(p.command.throttle==0 for p in plans[stopped:])
+    assert max(p.command.throttle for p in plans)<=1.
+
+
+def test_a_step_back_also_lowers_the_target_speed():
+    from racecar.hardware.transport import ActuatorCalibration
+    goals=[steering_range(ActuatorCalibration(88,119,192,128,b,1.,1.,0,4)) for b in (144,160,192)]
+    assert [g['curve_cms'] for g in goals]==[18,22,26] and [g['throttle_span'] for g in goals]==[12,28,60]
+
+
+def test_a_visible_curve_slows_the_car_before_it_arrives():
+    controller=centered(**FAST);far=[(0. if z<20 else (z-20)**2/30,z) for _,z in STRAIGHT]
+    plain=follow(centered(**FAST),[seen(STRAIGHT)]*3)[-1];early=follow(controller,[seen(far)]*3)[-1]
+    assert early.target_speed_mps<plain.target_speed_mps-.05
+
+
 def test_short_loss_keeps_steering_and_recovers_quickly():
     road=[(z*z/50,z) for _,z in STRAIGHT];controller=FloorController()
     plans=follow(controller,[seen(road,yaw=.6/25)]*25+[lost()]*5+[seen(road,yaw=.6/25)]*4)
@@ -117,7 +176,7 @@ def test_short_loss_keeps_steering_and_recovers_quickly():
     throttles=[p.command.throttle for p in [before]+during]
     assert throttles==sorted(throttles,reverse=True) and throttles[-1]>=.5*throttles[0]
     assert all(p.command.steering>0 for p in during)
-    assert after[-1].command.throttle==pytest.approx(before.command.throttle)
+    assert after[-1].command.throttle==pytest.approx(before.command.throttle,abs=.05)
 
 
 @pytest.mark.parametrize('speed',[3.,7.,15.,30.])
@@ -127,8 +186,7 @@ def test_loss_is_bounded_by_time_and_distance(speed):
     road=[(0.,z) for z in np.linspace(13,60,12)]
     follow(controller,[seen(road,speed)]*40)
     plans=follow(controller,[lost(speed)]*40,1_000_000_000+40*FRAME_NS)
-    driven=next(i for i,p in enumerate(plans) if p.command.throttle==0)
-    assert plans[driven].reason=='track-lost'
+    driven=next(i for i,p in enumerate(plans) if p.reason=='track-lost')
     assert driven*.04<=config.loss_time_s+1e-9
     assert driven*.04*speed+speed*config.delay_s<=config.loss_distance_cm+1e-6
     assert all(p.command.throttle==0 for p in plans[driven:])

@@ -138,6 +138,7 @@ class CameraRun:
                     # A controller that bounds a loss itself, by time and by measured
                     # distance, stops first. Its neutral is already submitted here.
                     if plan.reason=='track-lost': raise RuntimeError('Persistent loss of reliable track evidence')
+                    if plan.reason=='stalled': raise RuntimeError('The car does not move at the throttle limit')
                     if observation.state in {'unknown','predicted'}:
                         if unknown_since is None: unknown_since=time.monotonic()
                         if time.monotonic()-unknown_since>getattr(self.controller,'loss_limit_s',.30):

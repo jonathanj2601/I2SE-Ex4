@@ -49,13 +49,15 @@ class FloorConfig:
     steering_rate: float = 6.
     start_rate: float = 2.          # Throttle per second when starting from rest.
     recovery_rate: float = 6.       # Back to the throttle held before a short loss.
-    corner_accel_cms2: float = 60.
-    # Speed hold inside the active throttle limit: the car loses about two thirds of
-    # its speed in tight turns (recordings 20261229), and the throttle then rises, at
-    # most to the limit. A car slower than this at full throttle has no room to rise.
-    cruise_cms: float = 30.
-    drive_rate: float = 1.5         # Largest change per second, as a share of the limit.
-    drive_floor: float = .4         # Lowest share while the road is seen.
+    # Speed, see `SpeedHold`: on a straight, and as soon as a real curve is in view.
+    # `steering_range` sets both from the throttle step of the profile.
+    cruise_cms: float = 31.
+    curve_cms: float = 18.
+    settle_cm: float = 25.          # Straight road driven after a curve before speeding up.
+    throttle_dead: float = 4.       # Throttle bytes above neutral at the smallest request ...
+    throttle_span: float = 12.      # ... and from there to the active limit.
+    throttle_rise: float = 40.      # Bytes per second.
+    stall_s: float = 2.5            # At the limit without any motion.
     # Short loss: see `loss_progress`.
     loss_time_s: float = .80
     loss_distance_cm: float = 14.   # Floor motion measured during the loss.
@@ -67,8 +69,8 @@ class FloorConfig:
         if not 0<self.loss_time_s<=1 or not 0<self.blind_distance_cm<=self.loss_distance_cm<=15: raise ValueError('A tolerated loss must stay short')
         if not abs(self.straight_bytes)<=20 or min(self.left_bytes,self.right_bytes)<16 or min(
                 self.command_ttl_s,self.curvature_per_byte,self.horizon_cm,self.softness,self.steering_rate,
-                self.start_rate,self.recovery_rate,self.corner_accel_cms2,self.cruise_cms,self.drive_rate,
-                self.drive_floor)<=0 or not 0<=self.delay_s<=.6:
+                self.start_rate,self.recovery_rate,self.cruise_cms,self.curve_cms,self.settle_cm,
+                self.throttle_span,self.throttle_rise,self.stall_s)<=0 or self.throttle_dead<0 or not 0<=self.delay_s<=.6:
             raise ValueError('Invalid controller parameters')
 
 
@@ -118,14 +120,78 @@ class SteeringModel:
         return float(np.clip(offset/(self.config.right_bytes if offset>0 else self.config.left_bytes),-1,1))
 
 
+class SpeedHold:
+    """Holds a target speed with the speed measured from the floor picture.
+
+    Recordings 20261229 at byte 144 give the starting point: about 1.35 cm/s per
+    byte above 134 on a straight, and up to 9.5 cm/s lost in the tightest turns.
+    How that continues above 144 is unknown, so the smaller correction is assumed and
+    the measured error adds the rest, separately for straights and for turns. The
+    correction learned in one turn is then ready for the next and does not push the
+    car on the straight between them.
+    """
+    PER_BYTE,MOVING=1.35,6.          # cm/s per byte; first moving byte above neutral.
+    BEND,LOST=(0.,.018,.026,.035),(0.,.9,8.4,9.5)
+    LAG_S=.6                         # Speed follows the throttle this slowly.
+    PROPORTIONAL,INTEGRAL=.7,1.1     # Bytes per cm/s, and per cm/s and second.
+    LARGEST=70.                      # Bytes of learned correction.
+    MODEST=16.                       # Byte 144: the only throttle allowed without a measured speed.
+
+    def __init__(self,config): self.config=config;self.reset()
+
+    def reset(self):
+        self.straight=self.turn=self.expected=self.offset=0.;self.blind_s=self.stalled_s=0.
+        self.targets=deque(maxlen=60);self.smooth=self.filtered=0.;self.started=False
+
+    def target(self,road_bend):
+        """In simulation a faster entry into a curve is what loses the track when the
+        delay is longer than measured; a tighter curve does not need less than that."""
+        return float(np.interp(road_bend,(.010,.020),(self.config.cruise_cms,self.config.curve_cms)))
+
+    def update(self,goal,bend,bend_now,speed,measured,dt,now_ns):
+        """Throttle request (0-1 of the active limit) for a goal in cm/s and a bend about to be driven."""
+        cfg=self.config;full=goal;highest=cfg.max_throttle*cfg.throttle_span+cfg.throttle_dead
+        if not self.started: self.started,self.smooth=True,(self.MODEST-self.MOVING)*self.PER_BYTE;self.expected=self.filtered=speed
+        # The throttle rises gradually, so the speed the car should have does too.
+        self.smooth=min(goal,self.smooth+self.PER_BYTE*cfg.throttle_rise*.7*dt);goal=self.smooth
+        due=[t for stamp,t in self.targets if stamp<=now_ns-int(cfg.delay_s*1e9)]
+        self.targets.append((now_ns,goal))
+        reach=max(0.,(highest-self.MOVING)*self.PER_BYTE)
+        if due: self.expected+=(min(due[-1],reach)-self.expected)*min(1.,dt/self.LAG_S)
+        self.filtered+=(self.expected-self.filtered)*min(1.,dt/.12)  # As the measured speed is.
+        error=self.filtered-speed;tight=np.interp(bend_now,self.BEND,self.LOST)/self.LOST[-1]
+        self.blind_s=0. if measured else self.blind_s+dt
+        if measured:
+            # At the limit a further rise is only stored up and would overshoot later.
+            if error<0 or self.offset<highest-.5:
+                change=self.INTEGRAL*error*dt
+                self.straight=float(np.clip(self.straight+(1-tight)*change,-self.LARGEST,self.LARGEST))
+                self.turn=float(np.clip(self.turn+tight*change,-self.LARGEST,self.LARGEST))
+            self.stalled_s=self.stalled_s+dt if speed<1. and self.offset>=highest-.5 else 0.
+        ahead=float(np.interp(bend,self.BEND,self.LOST));share=ahead/self.LOST[-1]
+        wanted=self.MOVING+(goal+ahead)/self.PER_BYTE+(1-share)*self.straight+share*self.turn
+        if measured: wanted+=self.PROPORTIONAL*float(np.clip(error,-15,10))
+        # A guess is never a reason for more throttle.
+        if not measured: wanted=min(wanted,max(self.offset,min(highest,self.MODEST)))
+        if self.blind_s>.4: wanted=min(wanted,self.MODEST)
+        if measured and speed>max(1.35*full,full+6): wanted=0.  # Too fast: coast.
+        self.offset=float(np.clip(min(wanted,max(self.offset,cfg.throttle_dead)+cfg.throttle_rise*dt),0,highest))
+        return float(np.clip((self.offset-cfg.throttle_dead)/cfg.throttle_span,0,cfg.max_throttle))
+
+
 STRAIGHT_BYTE=119  # This car, recordings 20261229; a measured profile overrides it.
 
 
 def steering_range(calibration,straight_byte=STRAIGHT_BYTE,curvature_per_byte=FloorConfig.curvature_per_byte):
     """FloorConfig values for a byte calibration; positive bytes turn right."""
+    forward=abs(calibration.throttle_forward-calibration.throttle_neutral);span=forward-calibration.throttle_deadband
+    # Each throttle step also asks for more speed, so that a step back really is slower.
+    curve=float(np.clip(18+(forward-16)/4,18,26))
     center=calibration.steering_center;side=1 if calibration.steering_right>center else -1
-    return {'left_bytes':abs(calibration.steering_left-center)*calibration.steering_limit,
+    return {'curve_cms':curve,'cruise_cms':curve+13,
+            'left_bytes':abs(calibration.steering_left-center)*calibration.steering_limit,
             'right_bytes':abs(calibration.steering_right-center)*calibration.steering_limit,
+            'throttle_dead':float(calibration.throttle_deadband),'throttle_span':float(span*calibration.throttle_limit),
             'straight_bytes':float((straight_byte-center)*side),'curvature_per_byte':curvature_per_byte}
 
 
@@ -133,20 +199,20 @@ class FloorController:
     homography=None  # Same interface as PredictiveController in the camera loop.
 
     def __init__(self,config=None):
-        self.config=config or FloorConfig();self.steering=SteeringModel(self.config);self.reset()
+        self.config=config or FloorConfig();self.steering=SteeringModel(self.config);self.hold=SpeedHold(self.config);self.reset()
 
     def reset(self):
-        self.steering.reset()
+        self.steering.reset();self.hold.reset()
         self.path=None;self.speed=0.;self.sent=deque(maxlen=40)
-        self.previous=None;self.good_ns=None;self.lost_cm=0.;self.held=0.;self.failed=False;self.motion_measured=False
-        self.drive=self.config.max_throttle
+        self.previous=None;self.good_ns=None;self.lost_cm=0.;self.held=0.;self.failed=False;self.motion_measured=False;self.stalled=False
+        self.straight_cm=self.config.settle_cm+1
 
     @property
     def loss_limit_s(self): return self.config.loss_time_s
 
     def forget_commands(self):
         """Commands planned so far were not transmitted (countdown or preview)."""
-        self.previous=None;self.sent.clear();self.failed=False
+        self.previous=None;self.sent.clear();self.failed=False;self.hold.reset()
 
     def _request_at(self,time_ns):
         for stamp,steering,_ in reversed(self.sent):
@@ -202,14 +268,17 @@ class FloorController:
 
     def _stop(self,now_ns,reason):
         neutral=DriveCommand.neutral(now_ns,int(self.config.command_ttl_s*1e9))
-        self.previous=neutral;self.sent.append((now_ns,0.,0.))
+        self.previous=neutral;self.sent.append((now_ns,0.,0.));self.hold.reset()
         return ControlPlan(neutral,None,0.,'stopped',reason,model_speed_mps=self.speed/100)
 
     def plan(self,observation,now_ns):
+        """Next command. A stall, like a used-up loss, stays neutral; it ends the run."""
         cfg=self.config
         if not isinstance(now_ns,int) or now_ns<0: raise ValueError('A nonnegative monotonic integer timestamp is required')
         dt=max(0.,min(.2,(now_ns-self.previous.created_ns)/1e9)) if self.previous else .04
-        travelled=self._measure(observation.evidence.get('motion'),now_ns)
+        motion=observation.evidence.get('motion')
+        travelled=self._measure(motion,now_ns)
+        if self.stalled: return self._stop(now_ns,'stalled')
         horizon=observation.evidence.get('horizon') or DEFAULT_HORIZON
         path=np.asarray(observation.center,dtype=float) if observation.center else np.zeros((0,2))
         seen=(observation.state in {'measured','inferred'} and math.isfinite(observation.confidence) and
@@ -239,11 +308,14 @@ class FloorController:
         steering=self.steering.request(curvature)
         bend=abs(curvature)
         before=self.previous.throttle if self.previous else 0.
-        wanted=min(cfg.cruise_cms,math.sqrt(cfg.corner_accel_cms2/max(bend,1e-4)))
-        if before>0:
-            change=float(np.clip(.15*(wanted-self.speed),-cfg.drive_rate,cfg.drive_rate))*dt
-            self.drive=float(np.clip(self.drive+change*cfg.max_throttle,cfg.drive_floor*cfg.max_throttle,cfg.max_throttle))
-        throttle=self.drive
+        request=self._request_at(now_ns-int(cfg.delay_s*1e9))
+        now_bend=abs(self.steering.curvature(request)) if request is not None else 0.
+        # Between two curves the next one may not be in view yet.
+        road_bend=max(bend,self._bend(ahead));self.straight_cm=0. if road_bend>.015 else self.straight_cm+travelled
+        goal=self.hold.target(road_bend) if self.straight_cm>cfg.settle_cm else cfg.curve_cms
+        throttle=self.hold.update(goal,bend,now_bend,self.speed,bool(motion and motion['reliable']),dt,now_ns)
+        if self.hold.stalled_s>cfg.stall_s:
+            self.stalled=True;return self._stop(now_ns,'stalled')
         if loss==0.: self.held=throttle
         else: throttle=min(throttle,self.held*(1-.5*loss))
         if self.previous:
@@ -255,7 +327,7 @@ class FloorController:
         capability=max(1e-4,abs(self.steering.curvature(math.copysign(1.,curvature))))
         return ControlPlan(command,self._image(target,horizon),float(min(1.,bend/capability)),
                            'floor-line' if loss==0. else 'floor-line-short-loss','',
-                           None,self.speed/100,self.speed*cfg.delay_s/100,self._trajectory(steering,horizon))
+                           goal/100,self.speed/100,self.speed*cfg.delay_s/100,self._trajectory(steering,horizon))
 
     @staticmethod
     def _extended(path,reach):
@@ -303,6 +375,15 @@ class FloorController:
         weight=np.exp(-(cost[near]-cost[best])/(cfg.softness/3))
         curvature=float((first[near]*weight).sum()/weight.sum())
         return curvature,np.array([x[best,-1],z[best,-1]])
+
+    @staticmethod
+    def _bend(path,window=12.):
+        """Largest curvature of the visible road, over pieces long enough to measure it."""
+        along=np.r_[0,np.cumsum(np.linalg.norm(np.diff(path,axis=0),axis=1))]
+        if along[-1]<window: return 0.
+        starts=np.linspace(0,along[-1]-window,max(2,int((along[-1]-window)/2)+1))
+        a,b,c=(np.column_stack([np.interp(starts+d,along,path[:,k]) for k in (0,1)]) for d in (0,window/2,window))
+        return float(np.linalg.norm(b-(a+c)/2,axis=1).max()*8/window**2)
 
     @staticmethod
     def _image(point,horizon):
