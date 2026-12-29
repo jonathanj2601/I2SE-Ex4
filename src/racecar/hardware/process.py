@@ -1,5 +1,5 @@
 """Spawned actuator supervision remains responsive if vision/native decoding blocks."""
-from dataclasses import asdict
+from dataclasses import asdict,replace
 import json
 import multiprocessing as mp
 from pathlib import Path
@@ -9,6 +9,11 @@ import time
 from ..models import DriveCommand,SafetyState
 from .safety import SafetySupervisor
 from .transport import CalibratedActuator,UdpTransport,load_verified_profile
+
+# Owner-approved single floor-measurement steps above the profile's 144. Only
+# floor_run passes one; the dashboard and autonomous driving have no such option.
+FLOOR_STEPS=(148,152,156,160)
+FLOOR_STEP_LIMIT_S=1.6
 
 
 class JournalActuator:
@@ -35,6 +40,8 @@ def _worker(options,controls,commands,status,emergency,shutdown,ready):
         physical=options['mode']=='udp'
         if physical:
             _,calibration,endpoint=load_verified_profile(options['profile'])
+            if options['floor_step'] is not None:
+                calibration=replace(calibration,throttle_forward=options['floor_step'],throttle_limit=1.)
             actuator=CalibratedActuator(UdpTransport(endpoint,authorized=options['authorized'],
                                 operator_present=options['operator_present']),calibration)
         else: actuator=JournalActuator(options['journal'])
@@ -88,8 +95,11 @@ def _worker(options,controls,commands,status,emergency,shutdown,ready):
 
 class ActuatorProcess:
     def __init__(self,*,journal=None,profile=None,authorized=False,operator_present=False,
-                 arm_ack='',race_duration_s=60):
+                 arm_ack='',race_duration_s=60,floor_step=None):
         physical=profile is not None
+        if floor_step is not None and (type(floor_step) is not int or floor_step not in FLOOR_STEPS or
+                                       race_duration_s>FLOOR_STEP_LIMIT_S):
+            raise ValueError('Steps above 144 are single approved values for at most one second of driving')
         if physical:
             if not authorized or not operator_present or arm_ack!='ARM REAL CAR':
                 raise PermissionError('Physical process requires explicit authorization, presence and ARM REAL CAR')
@@ -102,7 +112,8 @@ class ActuatorProcess:
         self.emergency=self.context.Event();self.shutdown=self.context.Event();self.ready=self.context.Event()
         options={'mode':'udp' if physical else 'journal','profile':str(profile) if physical else None,
                  'journal':str(journal) if journal else None,'authorized':authorized,
-                 'operator_present':operator_present,'race_duration_s':race_duration_s}
+                 'operator_present':operator_present,'race_duration_s':race_duration_s,
+                 'floor_step':floor_step}
         self.process=self.context.Process(target=_worker,args=(options,self.controls,self.commands,
                     self.status,self.emergency,self.shutdown,self.ready),name='actuator-supervisor')
         self.last_status={'state':'disarmed','reason':'not-started'}

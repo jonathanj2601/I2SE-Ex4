@@ -4,17 +4,19 @@ Open loop and blind: no camera is involved, so the operator is the lane keeper.
 It adds no transport and no range: the existing supervised actuator process sends
 the commands, limited by the owner's verified profile, its watchdog and STOP.
 """
-from dataclasses import asdict,dataclass
+from dataclasses import asdict,dataclass,replace
 import json
 from pathlib import Path
 import time
 
 from ..models import DriveCommand
-from .process import ActuatorProcess
+from .process import FLOOR_STEPS,ActuatorProcess
 from .transport import load_verified_profile
 
 SETTLE_S=.30  # Wheels turn to the requested angle before the motor starts.
 FLOOR_ACK='FLOOR CLEAR; SWITCH READY'
+RAISED_ACK='WHEELS RAISED; SWITCH READY'
+CHECK_VALID_S=4*3600  # A STOP check counts for the same session only.
 
 
 @dataclass(frozen=True)
@@ -22,11 +24,16 @@ class FloorPlan:
     wheel: int=128
     throttle: int=140
     seconds: float=1.
+    above_144: bool=False  # Explicit opt-in to one approved step.
 
     def __post_init__(self):
         if type(self.wheel) is not int or not 96<=self.wheel<=160:
             raise ValueError('Floor runs stay inside the verified steering range 96-160')
-        if type(self.throttle) is not int or not 128<=self.throttle<=144:
+        if self.above_144:
+            if type(self.throttle) is not int or self.throttle not in FLOOR_STEPS:
+                raise ValueError('Above 144 only the approved steps 148, 152, 156 and 160 exist')
+            if not .2<=self.seconds<=1.: raise ValueError('A run above 144 lasts at most one second')
+        elif type(self.throttle) is not int or not 128<=self.throttle<=144:
             raise ValueError('Floor runs stay inside the throttle range 128-144; no reverse')
         if not .2<=self.seconds<=4.: raise ValueError('A floor run lasts 0.2-4.0 seconds')
 
@@ -52,16 +59,45 @@ def normalized(plan,calibration):
     return steering,throttle
 
 
+def _recent(folder,test):
+    for path in sorted(Path(folder).glob('*.json'),reverse=True):
+        try: result=json.loads(path.read_text(encoding='utf-8'))
+        except (OSError,ValueError): continue
+        if 0<=time.time()-result.get('finished_unix_s',0)<=CHECK_VALID_S and test(result): return True
+    return False
+
+
+def missing_step_evidence(plan,folder):
+    """What must happen before this step may drive on the floor; '' when allowed."""
+    if not plan.above_144: return ''
+    if not _recent(folder,lambda r:r.get('raised_stop_check') and r.get('operator_saw_stop') is True
+                   and r['plan']['throttle']==plan.throttle):
+        return f'Raise the wheels and pass the STOP check at {plan.throttle} first (--raised-stop-check)'
+    index=FLOOR_STEPS.index(plan.throttle)
+    if index and not _recent(folder,lambda r:not r.get('raised_stop_check') and r.get('outcome')=='completed'
+                             and r['plan']['throttle']==FLOOR_STEPS[index-1]):
+        return f'Drive the previous step {FLOOR_STEPS[index-1]} on the floor first'
+    return ''
+
+
 def run_floor(plan,report,*,profile=None,calibration=None,journal=None,floor_ack='',arm_ack='',
-              stop_requested=lambda:False):
-    """Run once and always finish neutral. `journal` replaces the network in tests."""
+              stop_requested=lambda:False,raised_stop_check=False):
+    """Run once and always finish neutral. `journal` replaces the network in tests.
+
+    With `raised_stop_check` the wheels are off the floor and STOP is pressed by
+    this function halfway through; the operator then reports what the wheels did.
+    """
     if journal is None:
-        if floor_ack!=FLOOR_ACK or arm_ack!='ARM REAL CAR':
+        if floor_ack!=(RAISED_ACK if raised_stop_check else FLOOR_ACK) or arm_ack!='ARM REAL CAR':
             raise PermissionError('A floor run requires a clear floor, a reachable switch and deliberate arming')
         _,calibration,_=load_verified_profile(profile)
+    if not raised_stop_check:
+        missing=missing_step_evidence(plan,Path(report).parent)
+        if missing: raise PermissionError(missing)
+    if plan.above_144: calibration=replace(calibration,throttle_forward=plan.throttle,throttle_limit=1.)
     steering,throttle=normalized(plan,calibration)
     # The supervisor process also ends the run by itself if this process hangs.
-    options={'race_duration_s':SETTLE_S+plan.seconds+.25}
+    options={'race_duration_s':SETTLE_S+plan.seconds+.25,'floor_step':plan.throttle if plan.above_144 else None}
     process=(ActuatorProcess(journal=journal,**options) if journal is not None else
              ActuatorProcess(profile=profile,authorized=True,operator_present=True,arm_ack=arm_ack,**options))
     outcome='completed';sent=[];moving_s=0.
@@ -69,6 +105,7 @@ def run_floor(plan,report,*,profile=None,calibration=None,journal=None,floor_ack
         process.start();process.arm(operator_confirmed=True)
         begin=time.monotonic();motor_on=begin+SETTLE_S;end=motor_on+plan.seconds
         while (now:=time.monotonic())<end:
+            if raised_stop_check and now>=motor_on+plan.seconds/2: outcome='automatic-stop';break
             if stop_requested(): outcome='operator-stop';break
             state=process.snapshot()
             if state['state']=='fault': outcome='fault: '+state['reason'];break
@@ -84,8 +121,18 @@ def run_floor(plan,report,*,profile=None,calibration=None,journal=None,floor_ack
     finally:
         process.stop();process.close()
     result={'plan':asdict(plan),'outcome':outcome,'motor_command_s':round(moving_s,3),'transmitted':sent,
+            'raised_stop_check':raised_stop_check,'operator_saw_stop':None,'finished_unix_s':time.time(),
             'physical_result_verified':False,
             'note':'Transmission is not motion. Record the distances you measured on the floor.'}
     report=Path(report);report.parent.mkdir(parents=True,exist_ok=True)
     report.write_text(json.dumps(result,indent=2),encoding='utf-8')
     return result
+
+
+def confirm_raised_stop(report,saw_stop):
+    """Store what the operator saw; only a clear yes unlocks the floor step."""
+    report=Path(report);result=json.loads(report.read_text(encoding='utf-8'))
+    if not result.get('raised_stop_check'): raise ValueError('Not a raised-wheel STOP check')
+    result['operator_saw_stop']=bool(saw_stop) and result['outcome']=='automatic-stop'
+    report.write_text(json.dumps(result,indent=2),encoding='utf-8')
+    return result['operator_saw_stop']
